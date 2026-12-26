@@ -1,0 +1,26 @@
+route:
+  receiver: local-only
+  group_by: [alertname, sensor, instance, route]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+  routes:
+    - receiver: critical-webhook
+      matchers: ['severity="critical"']
+    - receiver: warning-slack
+      matchers: ['severity="warning"']
+
+inhibit_rules:
+  - source_matchers: ['alertname="SensorNodeDown"']
+    target_matchers: ['alertname="SensorHeartbeatSilence"']
+    equal: [sensor, region]
+  - source_matchers: ['alertname="HostDiskUsageCritical"']
+    target_matchers: ['alertname="HostDiskUsageHigh"']
+    equal: [instance, device, mountpoint]
+
+receivers:
+  - name: local-only
+  - name: critical-webhook
+    # Add webhook_configs with url_file pointing to a mounted secret.
+  - name: warning-slack
+    # Add slack_configs with api_url_file and an authorized channel.

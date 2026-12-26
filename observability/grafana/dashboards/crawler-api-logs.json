@@ -1,0 +1,56 @@
+{
+  "uid": "crawler-api-logs",
+  "title": "Crawler API and Logs",
+  "schemaVersion": 39,
+  "tags": ["crawler"],
+  "timezone": "browser",
+  "refresh": "30s",
+  "time": {"from":"now-1h","to":"now"},
+  "panels": [
+    {
+      "id": 1,
+      "title": "API requests per second",
+      "type": "timeseries",
+      "datasource": {"type":"prometheus","uid":"crawler-prometheus"},
+      "gridPos": {"h":8,"w":12,"x":0,"y":0},
+      "targets": [{"expr":"sum by (route) (rate(crawler_http_requests_total{job=\"crawler-api\"}[5m]))","legendFormat":"{{route}}","refId":"A"}],
+      "fieldConfig": {"defaults":{"unit":"ops"},"overrides":[]}
+    },
+    {
+      "id": 2,
+      "title": "API 5xx error rate",
+      "type": "timeseries",
+      "datasource": {"type":"prometheus","uid":"crawler-prometheus"},
+      "gridPos": {"h":8,"w":12,"x":12,"y":0},
+      "targets": [{"expr":"crawler:api_5xx:ratio5m","legendFormat":"{{route}}","refId":"A"}],
+      "fieldConfig": {"defaults":{"unit":"percentunit"},"overrides":[]}
+    },
+    {
+      "id": 3,
+      "title": "API p95 request latency",
+      "type": "timeseries",
+      "datasource": {"type":"prometheus","uid":"crawler-prometheus"},
+      "gridPos": {"h":8,"w":12,"x":0,"y":8},
+      "targets": [{"expr":"crawler:api_latency_p95_seconds:rate5m","legendFormat":"{{route}}","refId":"A"}],
+      "fieldConfig": {"defaults":{"unit":"s"},"overrides":[]}
+    },
+    {
+      "id": 4,
+      "title": "API health checks",
+      "type": "timeseries",
+      "datasource": {"type":"prometheus","uid":"crawler-prometheus"},
+      "gridPos": {"h":8,"w":12,"x":12,"y":8},
+      "targets": [{"expr":"crawler_health_checks_total{job=\"crawler-api\"}","legendFormat":"{{instance}}","refId":"A"}],
+      "fieldConfig": {"defaults":{"unit":"short"},"overrides":[]}
+    },
+    {
+      "id": 5,
+      "title": "Crawler structured logs",
+      "type": "logs",
+      "datasource": {"type":"loki","uid":"crawler-loki"},
+      "gridPos": {"h":12,"w":24,"x":0,"y":16},
+      "targets": [{"expr":"{job=\"crawler\",service=~\"crawler-.+\"} | json","refId":"A"}],
+      "options": {"showTime":true,"enableLogDetails":true}
+    }
+  ]
+}

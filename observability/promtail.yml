@@ -1,0 +1,65 @@
+server:
+  http_listen_port: 9080
+  grpc_listen_port: 0
+
+positions:
+  filename: /var/lib/promtail/positions.yml
+
+clients:
+  - url: http://loki:3100/loki/api/v1/push
+
+scrape_configs:
+  - job_name: crawler
+    static_configs:
+      - targets: [localhost]
+        labels:
+          job: crawler
+          __path__: /var/log/crawler/*.jsonl
+    pipeline_stages:
+      - json:
+          expressions:
+            level: level
+            service: service
+            message: msg
+            timestamp: time
+      - regex:
+          source: filename
+          expression: '/(?P<file_service>crawler-(api|worker|shipper))\.jsonl$'
+      - template:
+          source: service
+          template: '{{ if .Value }}{{ .Value }}{{ else }}{{ .file_service }}{{ end }}'
+      - labels:
+          level:
+          service:
+      - timestamp:
+          source: timestamp
+          format: RFC3339Nano
+          action_on_failure: skip
+
+  - job_name: systemd
+    journal:
+      max_age: 1h
+      labels:
+        job: systemd
+    relabel_configs:
+      - source_labels: [__journal__systemd_unit]
+        regex: '(crawler-(api|worker|shipper)|docker|wg-quick@.*|ansible.*)\.service'
+        action: keep
+      - source_labels: [__journal__systemd_unit]
+        target_label: unit
+      - source_labels: [__journal__hostname]
+        target_label: host
+
+  - job_name: nftables
+    journal:
+      max_age: 1h
+      matches: _TRANSPORT=kernel
+      labels:
+        job: nftables
+    relabel_configs:
+      - source_labels: [__journal__hostname]
+        target_label: host
+    pipeline_stages:
+      - match:
+          selector: '{job="nftables"} !~ "(?i)(nftables|crawler)[-_ ]+(egress[-_ ]+)?drop"'
+          action: drop

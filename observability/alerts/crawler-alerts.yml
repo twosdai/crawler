@@ -1,0 +1,102 @@
+groups:
+  - name: sensors
+    rules:
+      - alert: SensorHeartbeatSilence
+        expr: |
+          (time() - max by (sensor, region) (crawler_sensor_last_heartbeat_timestamp_seconds) > 300)
+          or on (sensor, region)
+          (
+            max by (sensor, region) (up{job="node-exporter",role="sensor",sensor!=""})
+            unless on (sensor, region)
+            crawler_sensor_last_heartbeat_timestamp_seconds
+          )
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Sensor {{ $labels.sensor }} heartbeat missing or older than five minutes"
+      - alert: SensorNodeDown
+        expr: up{job="node-exporter",role="sensor",sensor!=""} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Sensor {{ $labels.sensor }} node exporter unreachable over WireGuard"
+      - record: crawler:sensor_egress_bytes_per_second:rate5m
+        expr: |
+          rate(node_network_transmit_bytes_total{job="node-exporter",role="sensor"}[5m])
+          and on (instance, device)
+          label_replace(up{job="node-exporter",role="sensor",sensor_egress_device!=""}, "device", "$1", "sensor_egress_device", "(.+)")
+      - alert: SensorOutboundTrafficSpike
+        expr: crawler:sensor_egress_bytes_per_second:rate5m > 1048576
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Sensor {{ $labels.sensor }} egress exceeds 1 MiB/s on {{ $labels.device }}"
+  - name: pipeline
+    rules:
+      - alert: AnalysisQueueBacklog
+        expr: max(crawler_analysis_queue_depth{job="crawler-worker"}) > 100
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Analysis queue depth exceeds 100 jobs"
+      - alert: DecompilationFailureSpike
+        expr: sum by (tool) (increase(crawler_decompilation_failures_total{job="crawler-worker"}[5m])) > 5
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "More than five {{ $labels.tool }} sandbox/decompilation failures in five minutes"
+  - name: hosts
+    rules:
+      - record: crawler:host_disk_used:ratio
+        expr: |
+          clamp_min(1 - (
+            node_filesystem_avail_bytes{job="node-exporter",fstype!~"tmpfs|devtmpfs|overlay|squashfs|nsfs"}
+            / (node_filesystem_size_bytes{job="node-exporter"} > 0)
+          ), 0)
+          and on (instance, device, mountpoint)
+          (node_filesystem_readonly{job="node-exporter"} == 0)
+      - alert: HostDiskUsageHigh
+        expr: crawler:host_disk_used:ratio > 0.8
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} {{ $labels.mountpoint }} disk usage exceeds 80%"
+      - alert: HostDiskUsageCritical
+        expr: crawler:host_disk_used:ratio > 0.9
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.instance }} {{ $labels.mountpoint }} disk usage exceeds 90%"
+  - name: api
+    rules:
+      - record: crawler:api_5xx:ratio5m
+        expr: |
+          (
+            sum by (route) (rate(crawler_http_requests_total{job="crawler-api",status=~"5.."}[5m]))
+            or on (route)
+            (0 * sum by (route) (rate(crawler_http_requests_total{job="crawler-api"}[5m])))
+          )
+          / sum by (route) (rate(crawler_http_requests_total{job="crawler-api"}[5m]))
+      - record: crawler:api_latency_p95_seconds:rate5m
+        expr: histogram_quantile(0.95, sum by (route, le) (rate(crawler_http_request_duration_seconds_bucket{job="crawler-api"}[5m])))
+      - alert: APIHighErrorRate
+        expr: crawler:api_5xx:ratio5m > 0.05
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "API {{ $labels.route }} 5xx rate exceeds 5%"
+      - alert: APIHighLatencyP95
+        expr: crawler:api_latency_p95_seconds:rate5m > 0.5
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "API {{ $labels.route }} p95 latency exceeds 500 ms"

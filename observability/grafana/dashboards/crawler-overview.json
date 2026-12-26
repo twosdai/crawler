@@ -1,0 +1,83 @@
+{
+  "uid": "crawler-overview",
+  "title": "Crawler Overview",
+  "schemaVersion": 39,
+  "tags": ["crawler"],
+  "timezone": "browser",
+  "refresh": "30s",
+  "time": {"from":"now-1h","to":"now"},
+  "panels": [
+    {
+      "id": 1,
+      "title": "Sensor heartbeat age",
+      "type": "timeseries",
+      "datasource": {"type":"prometheus","uid":"crawler-prometheus"},
+      "gridPos": {"h":8,"w":12,"x":0,"y":0},
+      "targets": [{"expr":"time() - max by (sensor, region) (crawler_sensor_last_heartbeat_timestamp_seconds)","legendFormat":"{{sensor}} ({{region}})","refId":"A"}],
+      "fieldConfig": {"defaults":{"unit":"s"},"overrides":[]}
+    },
+    {
+      "id": 2,
+      "title": "Ingestion rate",
+      "type": "timeseries",
+      "datasource": {"type":"prometheus","uid":"crawler-prometheus"},
+      "gridPos": {"h":8,"w":12,"x":12,"y":0},
+      "targets": [{"expr":"sum by (sensor, protocol) (rate(crawler_ingestion_events_total[5m]))","legendFormat":"{{sensor}} / {{protocol}}","refId":"A"}],
+      "fieldConfig": {"defaults":{"unit":"ops"},"overrides":[]}
+    },
+    {
+      "id": 3,
+      "title": "Sensor outbound egress",
+      "type": "timeseries",
+      "datasource": {"type":"prometheus","uid":"crawler-prometheus"},
+      "gridPos": {"h":8,"w":12,"x":0,"y":8},
+      "targets": [{"expr":"crawler:sensor_egress_bytes_per_second:rate5m","legendFormat":"{{sensor}} / {{device}}","refId":"A"}],
+      "fieldConfig": {"defaults":{"unit":"Bps"},"overrides":[]}
+    },
+    {
+      "id": 4,
+      "title": "Host CPU usage",
+      "type": "timeseries",
+      "datasource": {"type":"prometheus","uid":"crawler-prometheus"},
+      "gridPos": {"h":8,"w":12,"x":12,"y":8},
+      "targets": [{"expr":"1 - avg by (instance) (rate(node_cpu_seconds_total{job=\"node-exporter\",mode=\"idle\"}[5m]))","legendFormat":"{{instance}}","refId":"A"}],
+      "fieldConfig": {"defaults":{"unit":"percentunit"},"overrides":[]}
+    },
+    {
+      "id": 5,
+      "title": "Host memory usage",
+      "type": "timeseries",
+      "datasource": {"type":"prometheus","uid":"crawler-prometheus"},
+      "gridPos": {"h":8,"w":12,"x":0,"y":16},
+      "targets": [{"expr":"1 - node_memory_MemAvailable_bytes{job=\"node-exporter\"} / node_memory_MemTotal_bytes{job=\"node-exporter\"}","legendFormat":"{{instance}}","refId":"A"}],
+      "fieldConfig": {"defaults":{"unit":"percentunit"},"overrides":[]}
+    },
+    {
+      "id": 6,
+      "title": "Host disk usage",
+      "type": "timeseries",
+      "datasource": {"type":"prometheus","uid":"crawler-prometheus"},
+      "gridPos": {"h":8,"w":12,"x":12,"y":16},
+      "targets": [{"expr":"crawler:host_disk_used:ratio","legendFormat":"{{instance}} {{mountpoint}}","refId":"A"}],
+      "fieldConfig": {"defaults":{"unit":"percentunit"},"overrides":[]}
+    },
+    {
+      "id": 7,
+      "title": "Exporter and service scrape status",
+      "type": "timeseries",
+      "datasource": {"type":"prometheus","uid":"crawler-prometheus"},
+      "gridPos": {"h":8,"w":12,"x":0,"y":24},
+      "targets": [{"expr":"up{job=~\"crawler-.*|node-exporter|cadvisor\"}","legendFormat":"{{job}} / {{instance}}","refId":"A"}],
+      "fieldConfig": {"defaults":{"unit":"short"},"overrides":[]}
+    },
+    {
+      "id": 8,
+      "title": "Artifact shipments by status",
+      "type": "timeseries",
+      "datasource": {"type":"prometheus","uid":"crawler-prometheus"},
+      "gridPos": {"h":8,"w":12,"x":12,"y":24},
+      "targets": [{"expr":"sum by (sensor, status) (rate(crawler_artifacts_shipped_total[5m]))","legendFormat":"{{sensor}} / {{status}}","refId":"A"}],
+      "fieldConfig": {"defaults":{"unit":"ops"},"overrides":[]}
+    }
+  ]
+}
