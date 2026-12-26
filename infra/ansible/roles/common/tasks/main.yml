@@ -85,7 +85,7 @@
     mode: '0600'
   no_log: true
   diff: false
-  notify: Sync crawler WireGuard
+  notify: Restart crawler WireGuard
 
 - name: Enable the host services
   ansible.builtin.systemd_service:
