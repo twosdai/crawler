@@ -1,0 +1,26 @@
+input {
+  file {
+    path => ["/data/cowrie/log/cowrie.json"]
+    codec => json
+    type => "Cowrie"
+  }
+{% if arch == 'amd64' %}
+  file {
+    path => ["/data/elasticpot/log/elasticpot.json"]
+    codec => json
+    type => "ElasticPot"
+  }
+{% endif %}
+}
+filter {
+  mutate {
+    replace => { "sensor" => "{{ inventory_hostname }}" }
+  }
+}
+output {
+  http {
+    url => "http://{{ crawler_hive_wg_ip }}:64305/"
+    http_method => "post"
+    format => "json"
+  }
+}

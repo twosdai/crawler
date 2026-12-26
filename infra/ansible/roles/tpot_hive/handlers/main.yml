@@ -1,0 +1,4 @@
+---
+- name: Apply the Hive Elasticsearch system setting
+  ansible.builtin.command: sysctl --load=/etc/sysctl.d/60-crawler-hive.conf
+  changed_when: true

@@ -1,0 +1,18 @@
+[Unit]
+Description=Crawler {{ common_compose_name }} containers
+Requires=docker.service wg-quick@wg0.service nftables.service
+After=docker.service wg-quick@wg0.service nftables.service
+{% if common_compose_mount is defined %}
+RequiresMountsFor={{ common_compose_mount }}
+{% endif %}
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory={{ crawler_root }}/{{ common_compose_name }}
+ExecStart=/usr/bin/docker compose up --detach --remove-orphans
+ExecStop=/usr/bin/docker compose down
+TimeoutStartSec=0
+
+[Install]
+WantedBy=multi-user.target

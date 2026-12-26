@@ -1,0 +1,17 @@
+[Interface]
+Address = {{ wg_ip }}/32
+ListenPort = 51820
+PrivateKey = {{ common_wireguard_key.content | b64decode | trim }}
+
+[Peer]
+PublicKey = {{ crawler_admin_peer.public_key }}
+AllowedIPs = {{ crawler_admin_peer.wg_ip }}/32
+Endpoint = {{ crawler_admin_peer.endpoint }}
+PersistentKeepalive = 25
+{% for peer in groups['all'] | difference([inventory_hostname]) | sort %}
+
+[Peer]
+PublicKey = {{ crawler_wireguard_public_keys[peer] }}
+AllowedIPs = {{ hostvars[peer].wg_ip }}/32
+Endpoint = {{ hostvars[peer].public_ip }}:51820
+{% endfor %}

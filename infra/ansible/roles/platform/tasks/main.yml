@@ -1,0 +1,154 @@
+---
+- name: Require the attached platform data device and vaulted passwords
+  ansible.builtin.assert:
+    that:
+      - crawler_data_device | default('') is match('^/dev/disk/by-id/scsi-0HC_Volume_[0-9]+$')
+      - crawler_postgres_password | default('') is match('^[a-zA-Z0-9_-]{24,}$')
+      - crawler_redis_password | default('') is match('^[a-zA-Z0-9_-]{24,}$')
+      - crawler_grafana_password | default('') is match('^[a-zA-Z0-9_-]{24,}$')
+    fail_msg: Supply the OpenTofu data device and unique database, queue and Grafana passwords.
+  no_log: true
+
+- name: Inspect the attached data filesystem
+  ansible.builtin.command: "blkid -o value -s TYPE {{ crawler_data_device }}"
+  register: platform_data_type
+  changed_when: false
+  failed_when: false
+
+- name: Require the data volume to be formatted as ext4
+  ansible.builtin.assert:
+    that:
+      - platform_data_type.rc == 0
+      - platform_data_type.stdout == 'ext4'
+    fail_msg: Confirm the attached data volume identity and prepare an ext4 filesystem before provisioning.
+
+- name: Create the platform mount point
+  ansible.builtin.file:
+    path: "{{ crawler_platform_data }}"
+    state: directory
+    mode: '0755'
+
+- name: Determine the platform mount unit name
+  ansible.builtin.command: "systemd-escape --path --suffix=mount {{ crawler_platform_data }}"
+  register: platform_mount_unit
+  changed_when: false
+
+- name: Configure the platform data mount
+  ansible.builtin.copy:
+    dest: "/etc/systemd/system/{{ platform_mount_unit.stdout }}"
+    mode: '0644'
+    content: |
+      [Unit]
+      Description=Crawler attached data volume
+      [Mount]
+      What={{ crawler_data_device }}
+      Where={{ crawler_platform_data }}
+      Type=ext4
+      Options=defaults,nodev,nosuid
+      [Install]
+      WantedBy=local-fs.target
+  register: platform_mount_config
+
+- name: Mount the platform data volume
+  ansible.builtin.systemd_service:
+    name: "{{ platform_mount_unit.stdout }}"
+    daemon_reload: "{{ platform_mount_config.changed }}"
+    enabled: true
+    state: started
+
+- name: Prepare container directories on the mounted data volume
+  ansible.builtin.file:
+    path: "{{ crawler_platform_data }}/{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner }}"
+    mode: '0700'
+  loop:
+    - {path: db, owner: '70'}
+    - {path: queue, owner: '999'}
+    - {path: metrics, owner: '65534'}
+    - {path: logs, owner: '10001'}
+    - {path: dashboards, owner: '472'}
+
+- name: Create platform configuration directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: '0755'
+  loop:
+    - "{{ crawler_root }}/platform"
+    - "{{ crawler_root }}/platform/provisioning"
+    - "{{ crawler_root }}/platform/provisioning/datasources"
+
+- name: Install platform service secrets
+  ansible.builtin.copy:
+    dest: "{{ crawler_root }}/platform/.env"
+    mode: '0600'
+    content: |
+      POSTGRES_PASSWORD={{ crawler_postgres_password }}
+      GRAFANA_PASSWORD={{ crawler_grafana_password }}
+  register: platform_secrets
+  no_log: true
+  diff: false
+
+- name: Install Redis configuration
+  ansible.builtin.copy:
+    dest: "{{ crawler_root }}/platform/redis.conf"
+    owner: '999'
+    mode: '0400'
+    content: |
+      dir /data
+      appendonly yes
+      requirepass {{ crawler_redis_password }}
+  register: platform_redis
+  no_log: true
+  diff: false
+
+- name: Install platform service and observability configuration
+  ansible.builtin.template:
+    src: "{{ item.src }}"
+    dest: "{{ crawler_root }}/platform/{{ item.dest }}"
+    mode: '0644'
+  loop:
+    - {src: docker-compose.yml.j2, dest: compose.yml}
+    - {src: prometheus.yml.j2, dest: prometheus.yml}
+    - {src: loki.yml.j2, dest: loki.yml}
+    - {src: datasources.yml.j2, dest: provisioning/datasources/crawler.yml}
+  register: platform_templates
+
+- name: Start the stateful platform
+  ansible.builtin.include_role:
+    name: common
+    tasks_from: compose
+  vars:
+    common_compose_name: platform
+    common_compose_mount: "{{ crawler_platform_data }}"
+    common_compose_changed: "{{ platform_secrets.changed or platform_redis.changed or platform_templates.changed }}"
+    common_compose_secret: true
+
+- name: Provision the Go Query API
+  ansible.builtin.include_role:
+    name: common
+    tasks_from: app
+  vars:
+    common_app_name: api
+    common_app_after: crawler-platform.service
+
+- name: Publish the loopback API only to private addresses
+  when: "'api' in (crawler_go_binaries | default({})).get(arch, {})"
+  block:
+    - name: Install the API socket and proxy service
+      ansible.builtin.template:
+        src: "{{ item }}.j2"
+        dest: "/etc/systemd/system/{{ item }}"
+        mode: '0644'
+      loop:
+        - crawler-api-proxy.socket
+        - crawler-api-proxy.service
+      register: platform_api_proxy
+
+    - name: Enable the private Query API socket
+      ansible.builtin.systemd_service:
+        name: crawler-api-proxy.socket
+        daemon_reload: "{{ platform_api_proxy.changed }}"
+        enabled: true
+        state: "{{ platform_api_proxy.changed | ternary('restarted', 'started') }}"

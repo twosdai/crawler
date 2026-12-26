@@ -1,0 +1,116 @@
+#cloud-config
+disable_root: true
+ssh_pwauth: false
+users:
+  - name: crawler
+    groups: [sudo]
+    sudo: ["ALL=(ALL) NOPASSWD:ALL"]
+    lock_passwd: true
+    shell: /bin/bash
+%{ if length(ssh_keys) > 0 ~}
+    ssh_authorized_keys: ${jsonencode(ssh_keys)}
+%{ endif ~}
+%{ if apt_mirror != "" ~}
+apt:
+  primary:
+    - arches: [default]
+      uri: ${jsonencode(apt_mirror)}
+  security:
+    - arches: [default]
+      uri: ${jsonencode(apt_mirror)}
+%{ endif ~}
+package_update: true
+packages:
+  - docker.io
+  - nftables
+  - unattended-upgrades
+  - wireguard
+write_files:
+  - path: /etc/ssh/sshd_config.d/00-crawler.conf
+    permissions: "0644"
+    content: |
+      PermitRootLogin no
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+      ListenAddress ${wg_ip}
+  - path: /etc/systemd/system/ssh.socket.d/zz-crawler.conf
+    permissions: "0644"
+    content: |
+      [Socket]
+      ListenStream=
+      ListenStream=${wg_ip}:22
+      FreeBind=true
+  - path: /etc/apt/apt.conf.d/20auto-upgrades
+    permissions: "0644"
+    content: |
+      APT::Periodic::Update-Package-Lists "1";
+      APT::Periodic::Unattended-Upgrade "1";
+  - path: /etc/nftables.conf
+    permissions: "0644"
+    content: |
+      table inet crawler
+      delete table inet crawler
+      table inet crawler {
+        chain input {
+          type filter hook input priority filter; policy drop;
+          iifname "lo" accept
+          ct state established,related accept
+          ip protocol icmp accept
+          udp dport 51820 accept
+          udp sport 67 udp dport 68 accept
+%{ if length(admin_cidrs) > 0 ~}
+          iifname "wg0" ip saddr { ${join(", ", admin_cidrs)} } tcp dport 22 accept
+%{ endif ~}
+        }
+        chain forward {
+          type filter hook forward priority -10; policy drop;
+        }
+        chain output {
+          type filter hook output priority filter; policy ${sensor ? "drop" : "accept"};
+%{ if sensor ~}
+          oifname "lo" accept
+          ct state established,related accept
+          udp sport 68 udp dport 67 accept
+%{ for rule in values(egress_rules) ~}
+%{ if length(rule.cidrs) > 0 ~}
+          ip daddr { ${join(", ", rule.cidrs)} } ${rule.protocol} dport ${rule.port} accept
+%{ endif ~}
+%{ endfor ~}
+%{ endif ~}
+        }
+      }
+%{ if sensor && length(egress_rules.dns_udp.cidrs) > 0 ~}
+  - path: /etc/systemd/resolved.conf.d/60-crawler.conf
+    permissions: "0644"
+    content: |
+      [Resolve]
+      DNS=${join(" ", [for cidr in egress_rules.dns_udp.cidrs : cidrhost(cidr, 0)])}
+      Domains=~.
+%{ endif ~}
+%{ if admin_peer != null ~}
+  - path: /usr/local/sbin/crawler-bootstrap-wireguard
+    permissions: "0700"
+    content: |
+      #!/bin/sh
+      set -eu
+      umask 077
+      install -d -m 0700 /etc/wireguard
+      test -s /etc/wireguard/private.key || wg genkey > /etc/wireguard/private.key
+      if [ ! -e /etc/wireguard/wg0.conf ]; then
+        {
+          printf '[Interface]\nAddress = %s/32\nListenPort = 51820\nPrivateKey = %s\n' "${wg_ip}" "$(cat /etc/wireguard/private.key)"
+          printf '\n[Peer]\nPublicKey = %s\nAllowedIPs = %s/32\nEndpoint = %s\nPersistentKeepalive = 25\n' ${jsonencode(admin_peer.public_key)} ${jsonencode(admin_peer.wg_ip)} ${jsonencode(admin_peer.endpoint)}
+        } > /etc/wireguard/wg0.conf
+      fi
+      printf 'Crawler WireGuard public key: '
+      wg pubkey < /etc/wireguard/private.key
+      systemctl enable --now wg-quick@wg0.service
+%{ endif ~}
+runcmd:
+  - [systemctl, enable, --now, nftables]
+  - [systemctl, restart, systemd-resolved]
+%{ if admin_peer != null ~}
+  - [/usr/local/sbin/crawler-bootstrap-wireguard]
+%{ endif ~}
+  - [systemctl, daemon-reload]
+  - [systemctl, restart, ssh.socket, ssh.service]

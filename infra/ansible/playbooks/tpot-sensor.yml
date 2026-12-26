@@ -1,0 +1,10 @@
+---
+- name: Configure the T-Pot Sensors
+  hosts: sensors
+  become: true
+  vars_files:
+    - ../group_vars/all.yml
+  serial: 1
+  roles:
+    - common
+    - tpot_sensor

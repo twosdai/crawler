@@ -1,0 +1,43 @@
+---
+- name: Provision the Go application when its controller binary is supplied
+  when: common_app_name in (crawler_go_binaries | default({})).get(arch, {})
+  block:
+    - name: Install the Go application executable
+      ansible.builtin.copy:
+        src: "{{ crawler_go_binaries[arch][common_app_name] }}"
+        dest: "/usr/local/bin/crawler-{{ common_app_name }}"
+        owner: root
+        group: root
+        mode: '0755'
+      register: common_app_binary
+
+    - name: Create the application environment directory
+      ansible.builtin.file:
+        path: /etc/crawler
+        state: directory
+        owner: root
+        group: root
+        mode: '0700'
+
+    - name: Install the Go application environment
+      ansible.builtin.copy:
+        dest: "/etc/crawler/{{ common_app_name }}.env"
+        mode: '0600'
+        content: "{{ (crawler_go_environment | default({})).get(common_app_name, '') }}"
+      no_log: true
+      diff: false
+      register: common_app_environment
+
+    - name: Install the hardened Go application service
+      ansible.builtin.template:
+        src: app.service.j2
+        dest: "/etc/systemd/system/crawler-{{ common_app_name }}.service"
+        mode: '0644'
+      register: common_app_unit
+
+    - name: Enable the Go application service
+      ansible.builtin.systemd_service:
+        name: "crawler-{{ common_app_name }}.service"
+        enabled: true
+        daemon_reload: "{{ common_app_unit.changed }}"
+        state: "{{ (common_app_binary.changed or common_app_environment.changed or common_app_unit.changed) | ternary('restarted', 'started') }}"

@@ -1,0 +1,23 @@
+services:
+  promtail:
+    image: {{ crawler_promtail_image }}
+    restart: unless-stopped
+    network_mode: host
+    command: [-config.file=/etc/promtail/config.yml]
+    volumes:
+      - ./promtail.yml:/etc/promtail/config.yml:ro
+      - /var/log/journal:/var/log/journal:ro
+      - /etc/machine-id:/etc/machine-id:ro
+      - positions:/positions
+  cadvisor:
+    image: {{ crawler_cadvisor_image }}
+    restart: unless-stopped
+    network_mode: host
+    command: [--listen_ip={{ wg_ip }}, --port=8088, --docker_only=true]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - /sys:/sys:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - /var/lib/docker:/var/lib/docker:ro
+volumes:
+  positions:

@@ -1,0 +1,47 @@
+---
+- name: Create the Hive configuration directory
+  ansible.builtin.file:
+    path: "{{ crawler_root }}/hive"
+    state: directory
+    mode: '0755'
+
+- name: Create the Elasticsearch data directory for the T-Pot container user
+  ansible.builtin.file:
+    path: "{{ crawler_tpot_root }}/elk"
+    state: directory
+    owner: '2000'
+    group: '2000'
+    mode: '0750'
+
+- name: Configure Elasticsearch virtual memory mapping limit
+  ansible.builtin.copy:
+    dest: /etc/sysctl.d/60-crawler-hive.conf
+    content: "vm.max_map_count = 262144\n"
+    mode: '0644'
+  notify: Apply the Hive Elasticsearch system setting
+
+- name: Apply the kernel setting before starting Elasticsearch
+  ansible.builtin.meta: flush_handlers
+
+- name: Configure T-Pot Hive containers
+  ansible.builtin.template:
+    src: docker-compose.yml.j2
+    dest: "{{ crawler_root }}/hive/compose.yml"
+    mode: '0644'
+  register: tpot_hive_compose
+
+- name: Start Hive services
+  ansible.builtin.include_role:
+    name: common
+    tasks_from: compose
+  vars:
+    common_compose_name: hive
+    common_compose_changed: "{{ tpot_hive_compose.changed }}"
+
+- name: Provision the Go sessionizer
+  ansible.builtin.include_role:
+    name: common
+    tasks_from: app
+  vars:
+    common_app_name: sessionizer
+    common_app_after: crawler-hive.service

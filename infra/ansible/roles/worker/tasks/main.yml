@@ -1,0 +1,27 @@
+---
+- name: Install the isolated analysis runner when an image is supplied
+  when: crawler_analysis_image is defined
+  block:
+    - name: Require a digest-pinned analysis image
+      ansible.builtin.assert:
+        that:
+          - crawler_analysis_image is match('^[a-zA-Z0-9._:/-]+@sha256:[0-9a-f]{64}$')
+
+    - name: Create the analysis runner configuration directory
+      ansible.builtin.file:
+        path: /etc/crawler
+        state: directory
+        mode: '0700'
+
+    - name: Configure the isolated analysis runner
+      ansible.builtin.template:
+        src: sandbox.sh.j2
+        dest: /usr/local/sbin/crawler-analysis-sandbox
+        mode: '0700'
+
+- name: Provision the Go replay and analysis worker
+  ansible.builtin.include_role:
+    name: common
+    tasks_from: app
+  vars:
+    common_app_name: worker

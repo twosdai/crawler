@@ -1,0 +1,58 @@
+table inet crawler
+delete table inet crawler
+table inet crawler {
+  chain input {
+    type filter hook input priority filter; policy drop;
+    iifname "lo" accept
+    ct state established,related accept
+    ip protocol icmp accept
+    udp dport 51820 accept
+    udp sport 67 udp dport 68 accept
+{% if crawler_admin_cidrs | length %}
+    iifname "wg0" ip saddr {{ crawler_admin_peer.wg_ip }} ip saddr { {{ crawler_admin_cidrs | join(', ') }} } tcp dport 22 accept
+{% endif %}
+    iifname "wg0" ip saddr { {{ crawler_platform_wg_ip }}, {{ crawler_admin_peer.wg_ip }} } tcp dport { 8088, 9100 } accept
+{% if crawler_role == 'platform' %}
+    iifname "wg0" tcp dport 8080 accept
+    iifname "wg0" ip saddr {{ crawler_admin_peer.wg_ip }} tcp dport { 3000, 9090 } accept
+{% if crawler_api_lb_private_ip | default(None) %}
+    ip saddr {{ crawler_api_lb_private_ip }} ip daddr {{ private_ip }} tcp dport 8080 accept
+{% endif %}
+{% endif %}
+  }
+
+  chain forward {
+    type filter hook forward priority -10; policy drop;
+    ct state established,related accept
+{% if crawler_role == 'sensor' %}
+{% if public_ingress_enabled | default(false) | bool %}
+{% for protocol, ports in [('tcp', crawler_sensor_tcp_ports), ('udp', crawler_sensor_udp_ports)] if ports | length %}
+    iifname != "wg0" iifname != "lo" iifname != "docker0" iifname != "br-*" ct status dnat ct original ip daddr {{ public_ip }} meta l4proto {{ protocol }} ct original proto-dst { {{ ports | join(', ') }} } accept
+{% endfor %}
+{% endif %}
+{% else %}
+    iifname "br-*" oifname "br-*" accept
+{% if crawler_role == 'hive' %}
+    iifname "wg0" ip saddr {{ crawler_admin_peer.wg_ip }} meta l4proto tcp ct status dnat ct original ip daddr {{ wg_ip }} ct original proto-dst 64297 accept
+    iifname "wg0" meta l4proto tcp ct status dnat ct original ip daddr {{ wg_ip }} ct original proto-dst 64305 accept
+{% elif crawler_role == 'platform' %}
+    iifname "wg0" meta l4proto tcp ct status dnat ct original ip daddr {{ wg_ip }} ct original proto-dst 3100 accept
+    iifname "wg0" ip saddr { {{ crawler_hive_wg_ip }}, {{ hostvars[groups['worker_nodes'][0]].wg_ip }}, {{ crawler_admin_peer.wg_ip }} } meta l4proto tcp ct status dnat ct original ip daddr {{ wg_ip }} ct original proto-dst { 5432, 6379 } accept
+{% endif %}
+{% endif %}
+  }
+
+  chain output {
+    type filter hook output priority filter; policy {{ 'drop' if crawler_role == 'sensor' else 'accept' }};
+{% if crawler_role == 'sensor' %}
+    oifname "lo" accept
+    ct state established,related accept
+    udp sport 68 udp dport 67 accept
+    oifname "wg0" ip daddr {{ crawler_hive_wg_ip }} tcp dport 64305 accept
+    oifname "wg0" ip daddr {{ crawler_platform_wg_ip }} tcp dport 3100 accept
+{% for rule in crawler_sensor_egress_rules if rule.cidrs | length %}
+    ip daddr { {{ rule.cidrs | join(', ') }} } {{ rule.protocol }} dport {{ rule.port }} accept
+{% endfor %}
+{% endif %}
+  }
+}

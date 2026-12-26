@@ -1,0 +1,21 @@
+#!/bin/sh
+set -eu
+
+case "${1-}" in
+  ghidra|rizin) tool=$1 ;;
+  *) printf 'Usage: %s {ghidra|rizin} < input\n' "$0" >&2; exit 2 ;;
+esac
+
+name="crawler-analysis-$$"
+cleanup() {
+  docker rm --force "$name" >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+timeout --kill-after=5s 5m docker run --rm --name "$name" --interactive --pull=never \
+  --network=none --read-only --user=65534:65534 --cap-drop=ALL \
+  --security-opt=no-new-privileges --pids-limit=128 --cpus=2 --memory=2g --memory-swap=2g \
+  --tmpfs=/tmp:rw,nosuid,nodev,size=512m \
+  "{{ crawler_analysis_image }}" "$tool"
