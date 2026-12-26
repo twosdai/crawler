@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -87,5 +89,39 @@ func TestDockerSandboxRunnerIsolationAndFallback(t *testing.T) {
 	}
 	if !strings.Contains(res.DecompiledCode, "int main()") {
 		t.Errorf("unexpected decompiled code: %q", res.DecompiledCode)
+	}
+}
+
+func TestDockerSandboxRunnerReadsJadxSources(t *testing.T) {
+	execFn := func(_ context.Context, _ string, args ...string) ([]byte, error) {
+		for i, a := range args {
+			if a == "-v" && i+1 < len(args) && strings.HasSuffix(args[i+1], ":/output:rw") {
+				outDir := strings.TrimSuffix(args[i+1], ":/output:rw")
+				srcDir := filepath.Join(outDir, "src", "com", "example")
+				if err := os.MkdirAll(srcDir, 0o700); err != nil {
+					return nil, err
+				}
+				if err := os.WriteFile(filepath.Join(srcDir, "Dropper.java"), []byte("class Dropper { String c2 = \"http://203.0.113.88/c2\"; }\n"), 0o600); err != nil {
+					return nil, err
+				}
+			}
+		}
+		return []byte("INFO - done\n"), nil
+	}
+	runner, err := NewDockerSandboxRunner(DefaultSandboxConfig(), execFn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jarBytes := append([]byte{'P', 'K', 0x03, 0x04}, []byte("META-INF/MANIFEST.MF")...)
+	analyzer := &StaticAnalyzer{Sandbox: runner}
+	res, err := analyzer.Analyze(context.Background(), "sample.jar", jarBytes)
+	if err != nil {
+		t.Fatalf("Analyze: %v", err)
+	}
+	if !strings.Contains(res.DecompiledCode, "class Dropper") {
+		t.Fatalf("expected decompiled Java source, got %q", res.DecompiledCode)
+	}
+	if len(res.IOCs.URLs) != 1 || res.IOCs.URLs[0] != "http://203.0.113.88/c2" {
+		t.Errorf("expected C2 URL from decompiled Java source, got %v", res.IOCs.URLs)
 	}
 }

@@ -225,11 +225,59 @@ func (r *DockerSandboxRunner) Decompile(ctx context.Context, format PayloadForma
 		if err != nil {
 			return SandboxResult{}, fmt.Errorf("jadx headless failed: %w", err)
 		}
+		if src, readErr := readDecompiledSources(filepath.Join(outputDir, "src"), 512<<10); readErr == nil && src != "" {
+			return SandboxResult{Tool: "jadx", Output: src}, nil
+		}
 		return SandboxResult{Tool: "jadx", Output: string(out)}, nil
 
 	default:
 		return SandboxResult{}, fmt.Errorf("unsupported binary format for container sandbox: %s", format)
 	}
+}
+
+func readDecompiledSources(root string, maxBytes int) (string, error) {
+	var files []string
+	err := filepath.WalkDir(root, func(p string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() {
+			return nil
+		}
+		ext := strings.ToLower(filepath.Ext(p))
+		if ext == ".java" || ext == ".kt" {
+			files = append(files, p)
+		}
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	sort.Strings(files)
+	var b strings.Builder
+	for _, p := range files {
+		data, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		rel, err := filepath.Rel(root, p)
+		if err != nil {
+			rel = filepath.Base(p)
+		}
+		header := fmt.Sprintf("// file: %s\n", filepath.ToSlash(rel))
+		if maxBytes > 0 && b.Len()+len(header)+len(data) > maxBytes {
+			remaining := maxBytes - b.Len() - len(header)
+			if remaining > 0 {
+				b.WriteString(header)
+				b.Write(data[:remaining])
+			}
+			break
+		}
+		b.WriteString(header)
+		b.Write(data)
+		b.WriteByte('\n')
+	}
+	return b.String(), nil
 }
 
 func sanitizeSampleFilename(name string) string {
