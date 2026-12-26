@@ -1,0 +1,511 @@
+openapi: "3.1.0"
+info:
+  title: "Crawler Query API"
+  version: "1.0.0"
+  description: "Read-only access to collected honeypot attack data."
+security:
+  - {"bearerAuth":[]}
+  - {"apiKey":[]}
+paths:
+  "/healthz":
+    get:
+      summary: "API liveness"
+      security: []
+      responses:
+        "200":
+          description: "API liveness"
+          content:
+            "text/plain":
+              schema:
+                type: "string"
+  "/metrics":
+    get:
+      summary: "Prometheus metrics"
+      security: []
+      responses:
+        "200":
+          description: "Prometheus metrics"
+          content:
+            "text/plain":
+              schema:
+                type: "string"
+  "/openapi.yaml":
+    get:
+      summary: "This OpenAPI document"
+      security: []
+      responses:
+        "200":
+          description: "This OpenAPI document"
+          content:
+            "application/yaml":
+              schema:
+                type: "string"
+  "/v1/attacks":
+    get:
+      summary: "List attacks"
+      description: "Returns newest attacks first, with total count before pagination. Requires read."
+      operationId: "listAttacks"
+      parameters:
+        - {"name":"from","in":"query","schema":{"type":"string","format":"date-time"},"description":"Inclusive lower bound."}
+        - {"name":"to","in":"query","schema":{"type":"string","format":"date-time"},"description":"Exclusive upper bound."}
+        - {"name":"sensor","in":"query","schema":{"type":"string"}}
+        - {"name":"region","in":"query","schema":{"type":"string"}}
+        - {"name":"protocol","in":"query","schema":{"type":"string"}}
+        - {"name":"mitre","in":"query","schema":{"type":"string"}}
+        - {"name":"src_ip","in":"query","schema":{"type":"string"},"description":"IPv4 or IPv6 address."}
+        - {"name":"asn","in":"query","schema":{"type":"integer","minimum":1,"maximum":4294967295}}
+        - {"name":"payload_sha256","in":"query","schema":{"type":"string","pattern":"^[0-9a-fA-F]{64}$"}}
+        - {"name":"limit","in":"query","schema":{"type":"integer","minimum":1,"maximum":500,"default":50}}
+        - {"name":"offset","in":"query","schema":{"type":"integer","minimum":0,"default":0}}
+      responses:
+        "200":
+          description: "List attacks"
+          headers:
+            X-RateLimit-Limit:
+              $ref: "#/components/headers/RateLimit"
+            X-RateLimit-Remaining:
+              $ref: "#/components/headers/RateRemaining"
+            X-RateLimit-Reset:
+              $ref: "#/components/headers/RateReset"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/AttackPage"
+        "400":
+          $ref: "#/components/responses/InvalidQuery"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/QueryFailed"
+  "/v1/attacks/{id}/timeline":
+    get:
+      summary: "Get attack timeline"
+      description: "Events are ordered by occurrence time and sequence, including terminal output when recorded. Requires read."
+      operationId: "getAttackTimeline"
+      parameters:
+        - {"name":"id","in":"path","required":true,"schema":{"type":"string"}}
+      responses:
+        "200":
+          description: "Get attack timeline"
+          headers:
+            X-RateLimit-Limit:
+              $ref: "#/components/headers/RateLimit"
+            X-RateLimit-Remaining:
+              $ref: "#/components/headers/RateRemaining"
+            X-RateLimit-Reset:
+              $ref: "#/components/headers/RateReset"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/Timeline"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/QueryFailed"
+  "/v1/attacks/{id}/analysis":
+    get:
+      summary: "Get attack analysis"
+      description: "Includes narrative, ATT&CK mappings, IOCs, suggested rules and payload summaries. Requires read."
+      operationId: "getAttackAnalysis"
+      parameters:
+        - {"name":"id","in":"path","required":true,"schema":{"type":"string"}}
+      responses:
+        "200":
+          description: "Get attack analysis"
+          headers:
+            X-RateLimit-Limit:
+              $ref: "#/components/headers/RateLimit"
+            X-RateLimit-Remaining:
+              $ref: "#/components/headers/RateRemaining"
+            X-RateLimit-Reset:
+              $ref: "#/components/headers/RateReset"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/Analysis"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/QueryFailed"
+  "/v1/payloads/{sha256}":
+    get:
+      summary: "Get payload details"
+      description: "Returns metadata and observed sessions. Requires read; include_raw=true also requires samples:raw and exposes only an object identifier, not the binary."
+      operationId: "getPayload"
+      parameters:
+        - {"name":"sha256","in":"path","required":true,"schema":{"type":"string","pattern":"^[0-9a-fA-F]{64}$"}}
+        - {"name":"include_raw","in":"query","schema":{"type":"boolean","default":false}}
+      responses:
+        "200":
+          description: "Get payload details"
+          headers:
+            X-RateLimit-Limit:
+              $ref: "#/components/headers/RateLimit"
+            X-RateLimit-Remaining:
+              $ref: "#/components/headers/RateRemaining"
+            X-RateLimit-Reset:
+              $ref: "#/components/headers/RateReset"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/PayloadDetail"
+        "400":
+          $ref: "#/components/responses/InvalidQuery"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/QueryFailed"
+  "/v1/trends":
+    get:
+      summary: "Get attack trends"
+      description: "Counts observed UTC buckets. Top and emerging lists rank up to ten values by attack count in the selected window. Requires read."
+      operationId: "getTrends"
+      parameters:
+        - {"name":"from","in":"query","schema":{"type":"string","format":"date-time"},"description":"Inclusive lower bound."}
+        - {"name":"to","in":"query","schema":{"type":"string","format":"date-time"},"description":"Exclusive upper bound."}
+        - {"name":"bucket","in":"query","schema":{"type":"string","enum":["1h","6h","24h"],"default":"1h"}}
+      responses:
+        "200":
+          description: "Get attack trends"
+          headers:
+            X-RateLimit-Limit:
+              $ref: "#/components/headers/RateLimit"
+            X-RateLimit-Remaining:
+              $ref: "#/components/headers/RateRemaining"
+            X-RateLimit-Reset:
+              $ref: "#/components/headers/RateReset"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/Trends"
+        "400":
+          $ref: "#/components/responses/InvalidQuery"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/QueryFailed"
+components:
+  securitySchemes:
+    bearerAuth:
+      type: "http"
+      scheme: "bearer"
+      description: "Configured opaque API key."
+    apiKey:
+      type: "apiKey"
+      in: "header"
+      name: "X-API-Key"
+  headers:
+    RateLimit:
+      description: "Maximum token capacity and refill per minute."
+      schema:
+        type: "integer"
+        minimum: 0
+    RateRemaining:
+      description: "Whole tokens available after this request."
+      schema:
+        type: "integer"
+        minimum: 0
+    RateReset:
+      description: "Unix timestamp in seconds when the bucket will be full if idle."
+      schema:
+        type: "integer"
+        minimum: 0
+  responses:
+    InvalidQuery:
+      description: "Invalid query parameter or payload hash."
+      headers:
+        X-RateLimit-Limit:
+          $ref: "#/components/headers/RateLimit"
+        X-RateLimit-Remaining:
+          $ref: "#/components/headers/RateRemaining"
+        X-RateLimit-Reset:
+          $ref: "#/components/headers/RateReset"
+      content:
+        "application/json":
+          schema:
+            $ref: "#/components/schemas/Error"
+    Unauthorized:
+      description: "Missing or invalid API key."
+      headers:
+        WWW-Authenticate:
+          schema:
+            type: "string"
+            const: "Bearer"
+      content:
+        "application/json":
+          schema:
+            $ref: "#/components/schemas/Error"
+    Forbidden:
+      description: "The key does not carry the required scope."
+      headers:
+        X-RateLimit-Limit:
+          $ref: "#/components/headers/RateLimit"
+        X-RateLimit-Remaining:
+          $ref: "#/components/headers/RateRemaining"
+        X-RateLimit-Reset:
+          $ref: "#/components/headers/RateReset"
+      content:
+        "application/json":
+          schema:
+            $ref: "#/components/schemas/Error"
+    NotFound:
+      description: "The requested resource does not exist."
+      headers:
+        X-RateLimit-Limit:
+          $ref: "#/components/headers/RateLimit"
+        X-RateLimit-Remaining:
+          $ref: "#/components/headers/RateRemaining"
+        X-RateLimit-Reset:
+          $ref: "#/components/headers/RateReset"
+      content:
+        "application/json":
+          schema:
+            $ref: "#/components/schemas/Error"
+    RateLimited:
+      description: "The key has no tokens remaining."
+      headers:
+        X-RateLimit-Limit:
+          $ref: "#/components/headers/RateLimit"
+        X-RateLimit-Remaining:
+          $ref: "#/components/headers/RateRemaining"
+        X-RateLimit-Reset:
+          $ref: "#/components/headers/RateReset"
+        Retry-After:
+          description: "Seconds until another request can be made."
+          schema:
+            type: "integer"
+            minimum: 1
+      content:
+        "application/json":
+          schema:
+            $ref: "#/components/schemas/Error"
+    QueryFailed:
+      description: "Storage query failed."
+      headers:
+        X-RateLimit-Limit:
+          $ref: "#/components/headers/RateLimit"
+        X-RateLimit-Remaining:
+          $ref: "#/components/headers/RateRemaining"
+        X-RateLimit-Reset:
+          $ref: "#/components/headers/RateReset"
+      content:
+        "application/json":
+          schema:
+            $ref: "#/components/schemas/Error"
+  schemas:
+    Error:
+      type: "object"
+      required: ["error"]
+      properties:
+        error:
+          type: "string"
+    Attack:
+      type: "object"
+      required: ["id","started_at","sensor","region","protocol","destination_port","src_ip","mitre_techniques"]
+      properties:
+        id:
+          type: "string"
+        started_at:
+          type: "string"
+          format: "date-time"
+        ended_at:
+          type: "string"
+          format: "date-time"
+        sensor:
+          type: "string"
+        region:
+          type: "string"
+        protocol:
+          type: "string"
+        destination_port:
+          type: "integer"
+          minimum: 1
+          maximum: 65535
+        src_ip:
+          type: "string"
+        src_country:
+          type: "string"
+        asn:
+          type: "integer"
+          minimum: 1
+          maximum: 4294967295
+        mitre_techniques:
+          type: "array"
+          items:
+            type: "string"
+        campaign:
+          type: "string"
+    AttackPage:
+      type: "object"
+      required: ["attacks","total","limit","offset"]
+      properties:
+        attacks:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/Attack"
+        total:
+          type: "integer"
+          minimum: 0
+        limit:
+          type: "integer"
+          minimum: 1
+          maximum: 500
+          default: 50
+        offset:
+          type: "integer"
+          minimum: 0
+    TimelineEvent:
+      type: "object"
+      required: ["occurred_at","sequence","kind","description"]
+      properties:
+        occurred_at:
+          type: "string"
+          format: "date-time"
+        sequence:
+          type: "integer"
+          minimum: 0
+        kind:
+          type: "string"
+        description:
+          type: "string"
+        terminal_output:
+          type: "string"
+    Timeline:
+      type: "object"
+      required: ["attack_id","events"]
+      properties:
+        attack_id:
+          type: "string"
+        events:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/TimelineEvent"
+    IOC:
+      type: "object"
+      required: ["type","value"]
+      properties:
+        type:
+          type: "string"
+        value:
+          type: "string"
+    Payload:
+      type: "object"
+      required: ["sha256","size_bytes","file_type"]
+      properties:
+        sha256:
+          type: "string"
+          pattern: "^[0-9a-fA-F]{64}$"
+        size_bytes:
+          type: "integer"
+          minimum: 0
+        file_type:
+          type: "string"
+    Analysis:
+      type: "object"
+      required: ["attack_id","narrative","mitre_techniques","iocs","yara_rules","sigma_rules","payloads"]
+      properties:
+        attack_id:
+          type: "string"
+        narrative:
+          type: "string"
+        mitre_techniques:
+          type: "array"
+          items:
+            type: "string"
+        iocs:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/IOC"
+        yara_rules:
+          type: "array"
+          items:
+            type: "string"
+        sigma_rules:
+          type: "array"
+          items:
+            type: "string"
+        payloads:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/Payload"
+    PayloadDetail:
+      allOf:
+        - {"$ref":"#/components/schemas/Payload"}
+        - {"type":"object","required":["decompiled_summary","yara_hits","attacks"],"properties":{"decompiled_summary":{"type":"string"},"yara_hits":{"type":"array","items":{"type":"string"}},"attacks":{"type":"array","items":{"$ref":"#/components/schemas/Attack"}},"raw_object_key":{"type":"string","description":"Object identifier, only exposed to callers opting in with samples:raw."}}}
+    TimeBucketMetric:
+      type: "object"
+      required: ["start","count"]
+      properties:
+        start:
+          type: "string"
+          format: "date-time"
+        count:
+          type: "integer"
+          minimum: 0
+    CountMetric:
+      type: "object"
+      required: ["value","count"]
+      properties:
+        value:
+          type: "string"
+        count:
+          type: "integer"
+          minimum: 0
+    Trends:
+      type: "object"
+      required: ["buckets","top_protocols","top_ports","top_source_countries","top_source_asns","emerging_payloads","emerging_campaigns"]
+      properties:
+        buckets:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/TimeBucketMetric"
+        top_protocols:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/CountMetric"
+        top_ports:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/CountMetric"
+        top_source_countries:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/CountMetric"
+        top_source_asns:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/CountMetric"
+        emerging_payloads:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/CountMetric"
+        emerging_campaigns:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/CountMetric"
