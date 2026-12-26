@@ -75,6 +75,14 @@ func TestOrchestratorEndToEndWithFixturesAndDedup(t *testing.T) {
 }
 
 func TestOpenAICompatibleProvider(t *testing.T) {
+	if _, err := NewOpenAICompatibleProvider(OpenAICompatibleConfig{
+		Endpoint: "http://api.example.invalid/v1",
+		APIKey:   "test-key",
+		Model:    "gpt-test",
+	}); err == nil {
+		t.Fatal("expected non-loopback http llm endpoint to be rejected")
+	}
+
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/chat/completions" {
 			t.Errorf("unexpected path %q", r.URL.Path)

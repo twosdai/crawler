@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -224,6 +226,19 @@ func NewOpenAICompatibleProvider(cfg OpenAICompatibleConfig) (*OpenAICompatibleP
 	if strings.TrimSpace(cfg.Endpoint) == "" {
 		return nil, errors.New("llm endpoint must not be blank")
 	}
+	u, err := url.Parse(strings.TrimSpace(cfg.Endpoint))
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return nil, fmt.Errorf("invalid llm endpoint %q", cfg.Endpoint)
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https":
+	case "http":
+		if !isLoopbackHost(u.Hostname()) {
+			return nil, fmt.Errorf("llm endpoint %q must use https for non-loopback hosts", cfg.Endpoint)
+		}
+	default:
+		return nil, fmt.Errorf("unsupported llm endpoint scheme %q", u.Scheme)
+	}
 	if strings.TrimSpace(cfg.APIKey) == "" {
 		return nil, errors.New("llm api key must not be blank")
 	}
@@ -240,6 +255,14 @@ func NewOpenAICompatibleProvider(cfg OpenAICompatibleConfig) (*OpenAICompatibleP
 		model:    cfg.Model,
 		client:   client,
 	}, nil
+}
+
+func isLoopbackHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	addr, err := netip.ParseAddr(host)
+	return err == nil && addr.IsLoopback()
 }
 
 // AnalyzeAttack sends the structured timeline, payloads, and IOCs to the LLM and validates its JSON response.
