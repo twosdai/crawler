@@ -83,12 +83,18 @@ func TestOpenAICompatibleProvider(t *testing.T) {
 		t.Fatal("expected non-loopback http llm endpoint to be rejected")
 	}
 
+	var receivedBody string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/chat/completions" {
 			t.Errorf("unexpected path %q", r.URL.Path)
 		}
 		if r.Header.Get("Authorization") != "Bearer test-key" {
 			t.Errorf("missing bearer auth header")
+		}
+		var bodyMap map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&bodyMap)
+		if b, err := json.Marshal(bodyMap); err == nil {
+			receivedBody = string(b)
 		}
 		resp := map[string]any{
 			"choices": []map[string]any{
@@ -119,10 +125,22 @@ func TestOpenAICompatibleProvider(t *testing.T) {
 	}
 
 	res, err := provider.AnalyzeAttack(context.Background(), AIAnalysisRequest{
-		Timeline: ReplayTimeline{SessionID: "sess-http", Commands: []string{"id"}},
+		Timeline: ReplayTimeline{
+			SessionID: "sess-http",
+			Commands:  []string{"id"},
+			Credentials: []CredentialAttempt{
+				{Username: "root", Password: "super-secret-password", Success: true},
+			},
+			Events: []TimelineEvent{
+				{Sequence: 1, Kind: "login_success", Metadata: map[string]string{"username": "root", "password": "super-secret-password"}},
+			},
+		},
 	})
 	if err != nil {
 		t.Fatalf("AnalyzeAttack: %v", err)
+	}
+	if strings.Contains(receivedBody, "super-secret-password") {
+		t.Errorf("external LLM request leaked captured password: %s", receivedBody)
 	}
 	if res.Intent != "reconnaissance" || res.PromptTokens != 120 || res.CompletionTokens != 45 {
 		t.Errorf("unexpected AI result: %+v", res)

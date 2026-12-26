@@ -267,7 +267,7 @@ func isLoopbackHost(host string) bool {
 
 // AnalyzeAttack sends the structured timeline, payloads, and IOCs to the LLM and validates its JSON response.
 func (p *OpenAICompatibleProvider) AnalyzeAttack(ctx context.Context, req AIAnalysisRequest) (AIAnalysisResult, error) {
-	reqPayload, err := json.Marshal(req)
+	reqPayload, err := json.Marshal(sanitizeAIRequestForExternal(req))
 	if err != nil {
 		return AIAnalysisResult{}, fmt.Errorf("marshal ai request: %w", err)
 	}
@@ -369,6 +369,39 @@ func (a AIAnalyzerAdapter) Analyze(ctx context.Context, replay []byte) ([]byte, 
 		return nil, err
 	}
 	return json.Marshal(res)
+}
+
+func sanitizeAIRequestForExternal(req AIAnalysisRequest) AIAnalysisRequest {
+	sanitized := req
+	if len(req.Timeline.Credentials) > 0 {
+		creds := make([]CredentialAttempt, len(req.Timeline.Credentials))
+		for i, c := range req.Timeline.Credentials {
+			if c.Password != "" {
+				c.Password = "[REDACTED]"
+			}
+			creds[i] = c
+		}
+		sanitized.Timeline.Credentials = creds
+	}
+	if len(req.Timeline.Events) > 0 {
+		events := make([]TimelineEvent, len(req.Timeline.Events))
+		for i, ev := range req.Timeline.Events {
+			if len(ev.Metadata) > 0 {
+				meta := make(map[string]string, len(ev.Metadata))
+				for k, v := range ev.Metadata {
+					if strings.EqualFold(k, "password") && v != "" {
+						meta[k] = "[REDACTED]"
+					} else {
+						meta[k] = v
+					}
+				}
+				ev.Metadata = meta
+			}
+			events[i] = ev
+		}
+		sanitized.Timeline.Events = events
+	}
+	return sanitized
 }
 
 func firstSlice(items []string) string {
