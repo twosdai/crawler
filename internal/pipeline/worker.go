@@ -39,10 +39,13 @@ func (d DirArtifactLoader) Load(ctx context.Context, sha256Hex string) (string, 
 		return "", nil, os.ErrNotExist
 	}
 
-	// Fast path: direct filename match (<sha256> or <sha256>.<ext>).
+	// Fast path: direct filename match (<sha256>), verified against actual content SHA-256.
 	direct := filepath.Join(d.Dir, target)
 	if data, err := os.ReadFile(direct); err == nil {
-		return target, data, nil
+		sum := sha256.Sum256(data)
+		if hex.EncodeToString(sum[:]) == target {
+			return target, data, nil
+		}
 	}
 
 	entries, err := os.ReadDir(d.Dir)
@@ -55,13 +58,6 @@ func (d DirArtifactLoader) Load(ctx context.Context, sha256Hex string) (string, 
 		}
 		name := entry.Name()
 		full := filepath.Join(d.Dir, name)
-		if strings.HasPrefix(strings.ToLower(name), target) {
-			data, err := os.ReadFile(full)
-			if err != nil {
-				return "", nil, err
-			}
-			return name, data, nil
-		}
 		data, err := os.ReadFile(full)
 		if err != nil {
 			continue

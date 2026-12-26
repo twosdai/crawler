@@ -189,3 +189,15 @@ func TestScaffoldInterfacesCompatibility(t *testing.T) {
 		t.Fatalf("Validate: %v", err)
 	}
 }
+
+func TestDirArtifactLoaderVerifiesDigest(t *testing.T) {
+	dir := t.TempDir()
+	fakeDigest := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	if err := os.WriteFile(filepath.Join(dir, fakeDigest), []byte("wrong-content"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loader := DirArtifactLoader{Dir: dir}
+	if _, _, err := loader.Load(context.Background(), fakeDigest); !os.IsNotExist(err) {
+		t.Fatalf("expected os.ErrNotExist for mismatched digest file, got %v", err)
+	}
+}
