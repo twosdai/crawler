@@ -253,6 +253,15 @@ func TestLocalStoreRoundTrip(t *testing.T) {
 	if meta.SensorID != "us-ash" || meta.SHA256 != records[0].SHA256 {
 		t.Errorf("unexpected metadata: %+v", meta)
 	}
+
+	// Removing metadata sidecar must cause Exists to return false (incomplete upload).
+	if err := os.Remove(objPath + ".meta.json"); err != nil {
+		t.Fatal(err)
+	}
+	exists, err := store.Exists(context.Background(), records[0].ObjectKey)
+	if err != nil || exists {
+		t.Fatalf("Exists without sidecar = (%v, %v), want (false, nil)", exists, err)
+	}
 }
 
 func TestS3HTTPStoreSigV4(t *testing.T) {

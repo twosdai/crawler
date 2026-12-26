@@ -53,23 +53,24 @@ func (l *LocalStore) resolvePath(key string) (string, error) {
 	return target, nil
 }
 
-// Exists checks whether the object already exists on disk.
+// Exists checks whether both the object payload and its metadata sidecar exist on disk.
 func (l *LocalStore) Exists(_ context.Context, key string) (bool, error) {
 	target, err := l.resolvePath(key)
 	if err != nil {
 		return false, err
 	}
-	_, err = os.Stat(target)
-	if err == nil {
-		return true, nil
+	for _, p := range []string{target, target + ".meta.json"} {
+		if _, err := os.Stat(p); err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return false, nil
+			}
+			return false, err
+		}
 	}
-	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
-	}
-	return false, err
+	return true, nil
 }
 
-// Put writes the object payload and metadata sidecar atomically.
+// Put writes the metadata sidecar and then the object payload atomically.
 func (l *LocalStore) Put(_ context.Context, key string, data []byte, meta ObjectMetadata) error {
 	target, err := l.resolvePath(key)
 	if err != nil {
@@ -78,14 +79,14 @@ func (l *LocalStore) Put(_ context.Context, key string, data []byte, meta Object
 	if err := os.MkdirAll(filepath.Dir(target), 0o750); err != nil {
 		return fmt.Errorf("create object dir: %w", err)
 	}
-	if err := atomicWriteFile(target, data, 0o600); err != nil {
-		return err
-	}
 	metaBytes, err := json.MarshalIndent(meta, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshal metadata: %w", err)
 	}
-	return atomicWriteFile(target+".meta.json", metaBytes, 0o600)
+	if err := atomicWriteFile(target+".meta.json", metaBytes, 0o600); err != nil {
+		return err
+	}
+	return atomicWriteFile(target, data, 0o600)
 }
 
 func atomicWriteFile(target string, data []byte, perm os.FileMode) error {
