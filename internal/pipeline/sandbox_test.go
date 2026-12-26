@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestDeobfuscateScriptMultiLayer(t *testing.T) {
@@ -123,5 +124,41 @@ func TestDockerSandboxRunnerReadsJadxSources(t *testing.T) {
 	}
 	if len(res.IOCs.URLs) != 1 || res.IOCs.URLs[0] != "http://203.0.113.88/c2" {
 		t.Errorf("expected C2 URL from decompiled Java source, got %v", res.IOCs.URLs)
+	}
+}
+
+func TestDockerSandboxRunnerKillsContainerOnTimeout(t *testing.T) {
+	var rmCalled bool
+	var containerName string
+	execFn := func(ctx context.Context, _ string, args ...string) ([]byte, error) {
+		if len(args) >= 3 && args[0] == "rm" && args[1] == "-f" {
+			rmCalled = true
+			if args[2] != containerName {
+				t.Errorf("rm -f targeted %q, want %q", args[2], containerName)
+			}
+			return nil, nil
+		}
+		for i, a := range args {
+			if a == "--name" && i+1 < len(args) {
+				containerName = args[i+1]
+			}
+		}
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+
+	cfg := DefaultSandboxConfig()
+	cfg.Timeout = 10 * time.Millisecond
+	cfg.RizinImage = ""
+	runner, err := NewDockerSandboxRunner(cfg, execFn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	elfMagic := append([]byte{0x7f, 'E', 'L', 'F'}, make([]byte, 60)...)
+	if _, err := runner.Decompile(context.Background(), FormatELF, "hang.elf", elfMagic); err == nil {
+		t.Fatal("expected timeout error")
+	}
+	if !rmCalled {
+		t.Fatal("expected docker rm -f cleanup on sandbox timeout")
 	}
 }

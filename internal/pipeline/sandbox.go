@@ -3,6 +3,7 @@ package pipeline
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"debug/elf"
 	"debug/pe"
@@ -143,9 +144,10 @@ func NewDockerSandboxRunner(cfg SandboxConfig, executor CommandExecutor) (*Docke
 }
 
 // BuildDockerArgs constructs the hardened air-gapped docker run argument list.
-func (r *DockerSandboxRunner) BuildDockerArgs(inputDir, outputDir, image string, toolCmd []string) []string {
+func (r *DockerSandboxRunner) BuildDockerArgs(containerName, inputDir, outputDir, image string, toolCmd []string) []string {
 	args := []string{
 		"run", "--rm",
+		"--name", containerName,
 		"--network=" + r.cfg.NetworkMode,
 		"--read-only",
 		"--cap-drop=ALL",
@@ -160,6 +162,27 @@ func (r *DockerSandboxRunner) BuildDockerArgs(inputDir, outputDir, image string,
 	}
 	args = append(args, toolCmd...)
 	return args
+}
+
+func newSandboxContainerName() string {
+	var b [8]byte
+	_, _ = rand.Read(b[:])
+	return "crawler-sb-" + hex.EncodeToString(b[:])
+}
+
+func (r *DockerSandboxRunner) runContainer(ctx context.Context, inputDir, outputDir, image string, toolCmd []string) ([]byte, error) {
+	runCtx, cancel := context.WithTimeout(ctx, r.cfg.Timeout)
+	defer cancel()
+
+	name := newSandboxContainerName()
+	args := r.BuildDockerArgs(name, inputDir, outputDir, image, toolCmd)
+	out, err := r.exec(runCtx, r.cfg.DockerBinary, args...)
+	if err != nil && runCtx.Err() != nil {
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cleanupCancel()
+		_, _ = r.exec(cleanupCtx, r.cfg.DockerBinary, "rm", "-f", name)
+	}
+	return out, err
 }
 
 // Decompile writes the sample to an ephemeral temp directory and invokes the appropriate sandbox container.
@@ -184,9 +207,6 @@ func (r *DockerSandboxRunner) Decompile(ctx context.Context, format PayloadForma
 		return SandboxResult{}, fmt.Errorf("stage sample: %w", err)
 	}
 
-	runCtx, cancel := context.WithTimeout(ctx, r.cfg.Timeout)
-	defer cancel()
-
 	switch format {
 	case FormatELF, FormatPE, FormatMachO:
 		ghidraCmd := []string{
@@ -195,8 +215,7 @@ func (r *DockerSandboxRunner) Decompile(ctx context.Context, format PayloadForma
 			"-postScript", "ExportDecompiledC.java", "/output/decompiled.c",
 			"-deleteProject",
 		}
-		ghidraArgs := r.BuildDockerArgs(inputDir, outputDir, r.cfg.GhidraImage, ghidraCmd)
-		out, err := r.exec(runCtx, r.cfg.DockerBinary, ghidraArgs...)
+		out, err := r.runContainer(ctx, inputDir, outputDir, r.cfg.GhidraImage, ghidraCmd)
 		if err == nil {
 			if fileOut, readErr := os.ReadFile(filepath.Join(outputDir, "decompiled.c")); readErr == nil && len(fileOut) > 0 {
 				return SandboxResult{Tool: "ghidra", Output: string(fileOut)}, nil
@@ -206,8 +225,7 @@ func (r *DockerSandboxRunner) Decompile(ctx context.Context, format PayloadForma
 		// Fallback to rizin if Ghidra headless fails.
 		if strings.TrimSpace(r.cfg.RizinImage) != "" {
 			rizinCmd := []string{"rizin", "-q", "-c", "aaa;pdc", "/input/" + safeName}
-			rizinArgs := r.BuildDockerArgs(inputDir, outputDir, r.cfg.RizinImage, rizinCmd)
-			rOut, rErr := r.exec(runCtx, r.cfg.DockerBinary, rizinArgs...)
+			rOut, rErr := r.runContainer(ctx, inputDir, outputDir, r.cfg.RizinImage, rizinCmd)
 			if rErr == nil {
 				return SandboxResult{Tool: "rizin", Output: string(rOut)}, nil
 			}
@@ -220,8 +238,7 @@ func (r *DockerSandboxRunner) Decompile(ctx context.Context, format PayloadForma
 			return SandboxResult{}, errors.New("jadx image not configured")
 		}
 		jadxCmd := []string{"jadx", "-d", "/output/src", "/input/" + safeName}
-		jadxArgs := r.BuildDockerArgs(inputDir, outputDir, r.cfg.JadxImage, jadxCmd)
-		out, err := r.exec(runCtx, r.cfg.DockerBinary, jadxArgs...)
+		out, err := r.runContainer(ctx, inputDir, outputDir, r.cfg.JadxImage, jadxCmd)
 		if err != nil {
 			return SandboxResult{}, fmt.Errorf("jadx headless failed: %w", err)
 		}
