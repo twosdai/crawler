@@ -176,10 +176,13 @@ func New(cfg Config, store ObjectStore, logger *slog.Logger) (*Shipper, error) {
 }
 
 // ObjectKeyForDigest builds a deterministic sharded object key for a SHA-256 hex digest.
+// When encryption is enabled, the key includes a short key fingerprint so key rotation
+// stores a copy readable under the new key rather than deduplicating against an old-key object.
 func (s *Shipper) ObjectKeyForDigest(sha256Hex string) string {
 	ext := ".bin"
 	if len(s.cfg.EncryptionKey) > 0 {
-		ext = ".enc"
+		keySum := sha256.Sum256(s.cfg.EncryptionKey)
+		ext = "." + hex.EncodeToString(keySum[:4]) + ".enc"
 	}
 	prefix := strings.Trim(s.cfg.Prefix, "/")
 	var shard string

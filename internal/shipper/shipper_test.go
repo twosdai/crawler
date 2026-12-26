@@ -176,6 +176,32 @@ func TestShipperScanOnceEncryptsDedupsAndDeletes(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(spoolDir, "inprogress.tmp")); err != nil {
 		t.Error("inprogress.tmp should not have been deleted")
 	}
+
+	// Rotating the encryption key must upload a new object readable under the new key.
+	rotatedKey := bytes.Repeat([]byte{0x99}, 32)
+	if err := os.WriteFile(filepath.Join(spoolDir, "sample3.bin"), payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sRotated, err := New(Config{
+		SpoolDir:          spoolDir,
+		SensorID:          "eu-fsn1",
+		Prefix:            "crawler",
+		EncryptionKey:     rotatedKey,
+		DeleteAfterUpload: true,
+	}, store, nil)
+	if err != nil {
+		t.Fatalf("New rotated: %v", err)
+	}
+	rotRecords, err := sRotated.ScanOnce(context.Background())
+	if err != nil {
+		t.Fatalf("ScanOnce rotated: %v", err)
+	}
+	if len(rotRecords) != 1 || rotRecords[0].Deduplicated {
+		t.Fatalf("expected rotated-key upload to not dedup against old key, got %+v", rotRecords)
+	}
+	if gotPlain, err := DecryptPayload(rotatedKey, store.objects[rotRecords[0].ObjectKey]); err != nil || !bytes.Equal(gotPlain, payload) {
+		t.Fatalf("rotated object failed decryption: err=%v", err)
+	}
 }
 
 func TestLocalStoreRoundTrip(t *testing.T) {
