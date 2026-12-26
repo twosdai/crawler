@@ -112,6 +112,7 @@
     - {src: docker-compose.yml.j2, dest: compose.yml}
     - {src: prometheus.yml.j2, dest: prometheus.yml}
     - {src: loki.yml.j2, dest: loki.yml}
+    - {src: loki-intake.conf.j2, dest: loki-intake.conf}
     - {src: datasources.yml.j2, dest: provisioning/datasources/crawler.yml}
   register: platform_templates
 

@@ -13,7 +13,7 @@ table inet crawler {
 {% endif %}
     iifname "wg0" ip saddr { {{ crawler_platform_wg_ip }}, {{ crawler_admin_peer.wg_ip }} } tcp dport { 8088, 9100 } accept
 {% if crawler_role == 'platform' %}
-    iifname "wg0" tcp dport 8080 accept
+    iifname "wg0" tcp dport { 3100, 8080 } accept
     iifname "wg0" ip saddr {{ crawler_admin_peer.wg_ip }} tcp dport { 3000, 9090 } accept
 {% if crawler_api_lb_private_ip | default(None) %}
     ip saddr {{ crawler_api_lb_private_ip }} ip daddr {{ private_ip }} tcp dport 8080 accept
@@ -36,7 +36,6 @@ table inet crawler {
     iifname "wg0" ip saddr {{ crawler_admin_peer.wg_ip }} meta l4proto tcp ct status dnat ct original ip daddr {{ wg_ip }} ct original proto-dst 64297 accept
     iifname "wg0" meta l4proto tcp ct status dnat ct original ip daddr {{ wg_ip }} ct original proto-dst 64305 accept
 {% elif crawler_role == 'platform' %}
-    iifname "wg0" meta l4proto tcp ct status dnat ct original ip daddr {{ wg_ip }} ct original proto-dst 3100 accept
     iifname "wg0" ip saddr { {{ crawler_hive_wg_ip }}, {{ hostvars[groups['worker_nodes'][0]].wg_ip }}, {{ crawler_admin_peer.wg_ip }} } meta l4proto tcp ct status dnat ct original ip daddr {{ wg_ip }} ct original proto-dst { 5432, 6379 } accept
 {% endif %}
 {% endif %}

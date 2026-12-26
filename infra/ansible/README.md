@@ -100,8 +100,10 @@ documentation-only public addresses; it is not a deployment inventory.
   `64305/tcp` and system logs to Loki over WireGuard.
 - Use a synthetic Cowrie log fixture to verify the private Hive path and
   check Node Exporter, cAdvisor and journal data from the platform:
-  Prometheus on `:9090`, Loki on `:3100` and Grafana on `:3000` are
-  WireGuard-only. The Hive's Kibana UI is `:64297` on the overlay.
+  Prometheus on `:9090` and Grafana on `:3000` are WireGuard-only.
+  The WireGuard listener on `:3100` accepts only Loki log writes; Loki
+  queries are local to the platform. The Hive's Kibana UI is `:64297`
+  on the overlay.
 - The bundled Arm64 profile runs Cowrie; the x86 profile adds ElasticPot.
   The port sets are firewall allowlists, not a list of enabled
   honeypots. Only the matching Compose services can listen; narrow the
