@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -10,6 +11,18 @@ import (
 	"github.com/twosdai/crawler/internal/observability"
 	"github.com/twosdai/crawler/internal/pipeline"
 )
+
+type streamJobQueue struct {
+	process func(ctx context.Context, job pipeline.AnalysisJob) error
+}
+
+func (q streamJobQueue) Enqueue(ctx context.Context, job pipeline.AnalysisJob) error {
+	return q.process(ctx, job)
+}
+
+func (streamJobQueue) Dequeue(context.Context) (pipeline.AnalysisJob, error) {
+	return pipeline.AnalysisJob{}, errors.New("streamJobQueue processes jobs inline on Enqueue")
+}
 
 func main() {
 	var (
@@ -35,18 +48,6 @@ func main() {
 	defer func() { _ = f.Close() }()
 
 	ctx := context.Background()
-	queue := pipeline.NewMemoryJobQueue(256)
-	sz, err := pipeline.NewSessionizer(queue, pipeline.SessionizerConfig{})
-	if err != nil {
-		logger.Error("init sessionizer failed", "error", err)
-		os.Exit(1)
-	}
-
-	jobs, err := sz.IngestJSONL(ctx, f)
-	if err != nil {
-		logger.Error("ingest cowrie jsonl failed", "error", err)
-		os.Exit(1)
-	}
 
 	var aiProvider pipeline.AIProvider = &pipeline.MockAIProvider{}
 	if endpoint := os.Getenv("CRAWLER_LLM_ENDPOINT"); endpoint != "" {
@@ -84,14 +85,27 @@ func main() {
 		orch.TTY = pipeline.DirTTYLoader{BaseDir: *ttyDir}
 	}
 
-	reports := make([]pipeline.PipelineReport, 0, len(jobs))
-	for _, job := range jobs {
-		rep, err := orch.ProcessJob(ctx, job)
-		if err != nil {
-			logger.Error("process job failed", "job_id", job.JobID, "error", err)
-			os.Exit(1)
-		}
-		reports = append(reports, rep)
+	var reports []pipeline.PipelineReport
+	queue := streamJobQueue{
+		process: func(ctx context.Context, job pipeline.AnalysisJob) error {
+			rep, err := orch.ProcessJob(ctx, job)
+			if err != nil {
+				return fmt.Errorf("process job %s: %w", job.JobID, err)
+			}
+			reports = append(reports, rep)
+			return nil
+		},
+	}
+
+	sz, err := pipeline.NewSessionizer(queue, pipeline.SessionizerConfig{})
+	if err != nil {
+		logger.Error("init sessionizer failed", "error", err)
+		os.Exit(1)
+	}
+
+	if _, err := sz.IngestJSONL(ctx, f); err != nil {
+		logger.Error("ingest cowrie jsonl failed", "error", err)
+		os.Exit(1)
 	}
 
 	outBytes, err := json.MarshalIndent(reports, "", "  ")
