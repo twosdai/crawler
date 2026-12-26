@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -21,7 +22,7 @@ func main() {
 		destDir  = flag.String("dest", "", "local object store destination directory")
 		sensorID = flag.String("sensor", "local-sensor", "sensor identifier attached to uploaded metadata")
 		prefix   = flag.String("prefix", "crawler", "object key prefix")
-		keyHex   = flag.String("key-hex", "", "optional 64-char hex AES-256-GCM encryption key")
+		keyFile  = flag.String("key-file", "", "optional path to file containing 64-char hex AES-256-GCM key (or set CRAWLER_SHIPPER_KEY_HEX)")
 		deleteOK = flag.Bool("delete", false, "delete local spool files after confirmed upload")
 		once     = flag.Bool("once", true, "scan once and exit instead of polling")
 		interval = flag.Duration("interval", 5*time.Second, "poll interval when -once=false")
@@ -34,14 +35,10 @@ func main() {
 		os.Exit(2)
 	}
 
-	var key []byte
-	if *keyHex != "" {
-		var err error
-		key, err = hex.DecodeString(*keyHex)
-		if err != nil {
-			logger.Error("invalid -key-hex", "error", err)
-			os.Exit(2)
-		}
+	key, err := loadEncryptionKey(*keyFile)
+	if err != nil {
+		logger.Error("load encryption key failed", "error", err)
+		os.Exit(2)
 	}
 
 	store, err := shipper.NewLocalStore(*destDir)
@@ -81,4 +78,25 @@ func main() {
 		logger.Error("shipper stopped with error", "error", err)
 		os.Exit(1)
 	}
+}
+
+func loadEncryptionKey(keyFile string) ([]byte, error) {
+	var rawHex string
+	switch {
+	case strings.TrimSpace(keyFile) != "":
+		data, err := os.ReadFile(keyFile)
+		if err != nil {
+			return nil, fmt.Errorf("read key file: %w", err)
+		}
+		rawHex = strings.TrimSpace(string(data))
+	case strings.TrimSpace(os.Getenv("CRAWLER_SHIPPER_KEY_HEX")) != "":
+		rawHex = strings.TrimSpace(os.Getenv("CRAWLER_SHIPPER_KEY_HEX"))
+	default:
+		return nil, nil
+	}
+	key, err := hex.DecodeString(rawHex)
+	if err != nil {
+		return nil, fmt.Errorf("decode hex key: %w", err)
+	}
+	return key, nil
 }
