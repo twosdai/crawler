@@ -18,6 +18,7 @@ and the API startup JSON log is collected by Promtail. The optional demo profile
 does not start sensors, workers or exporters. Use `docker compose up -d` without
 the profile to start only the observability services; the demo target will show
 as down. No services are published outside the host's loopback interface.
+Loki has no published host port; use Grafana to query logs.
 
 - [Prometheus targets](http://127.0.0.1:9090/targets): verify the demo API is up,
   then query `crawler_health_checks_total` after the next scrape.
