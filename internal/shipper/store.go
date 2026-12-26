@@ -110,6 +110,10 @@ func atomicWriteFile(target string, data []byte, perm os.FileMode) error {
 		_ = tmp.Close()
 		return fmt.Errorf("chmod temp file: %w", err)
 	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("sync temp file: %w", err)
+	}
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("close temp file: %w", err)
 	}
@@ -117,6 +121,13 @@ func atomicWriteFile(target string, data []byte, perm os.FileMode) error {
 		return fmt.Errorf("rename temp file: %w", err)
 	}
 	cleanup = false
+	if dir, err := os.Open(filepath.Dir(target)); err == nil {
+		syncErr := dir.Sync()
+		_ = dir.Close()
+		if syncErr != nil {
+			return fmt.Errorf("sync target dir: %w", syncErr)
+		}
+	}
 	return nil
 }
 
