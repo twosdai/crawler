@@ -1,0 +1,65 @@
+{
+  "uid": "crawler-pipeline",
+  "title": "Crawler Analysis Pipeline",
+  "schemaVersion": 39,
+  "tags": ["crawler"],
+  "timezone": "browser",
+  "refresh": "30s",
+  "time": {"from":"now-1h","to":"now"},
+  "panels": [
+    {
+      "id": 1,
+      "title": "Analysis queue depth",
+      "type": "timeseries",
+      "datasource": {"type":"prometheus","uid":"crawler-prometheus"},
+      "gridPos": {"h":8,"w":12,"x":0,"y":0},
+      "targets": [{"expr":"crawler_analysis_queue_depth{job=\"crawler-worker\"}","legendFormat":"{{instance}}","refId":"A"}],
+      "fieldConfig": {"defaults":{"unit":"short"},"overrides":[]}
+    },
+    {
+      "id": 2,
+      "title": "Deduplication hit ratio",
+      "type": "timeseries",
+      "datasource": {"type":"prometheus","uid":"crawler-prometheus"},
+      "gridPos": {"h":8,"w":12,"x":12,"y":0},
+      "targets": [{"expr":"(sum(rate(crawler_dedup_lookups_total{result=\"hit\"}[5m])) or (0 * sum(rate(crawler_dedup_lookups_total[5m])))) / sum(rate(crawler_dedup_lookups_total[5m]))","legendFormat":"Hit ratio","refId":"A"}],
+      "fieldConfig": {"defaults":{"unit":"percentunit"},"overrides":[]}
+    },
+    {
+      "id": 3,
+      "title": "Decompilation p95 duration",
+      "type": "timeseries",
+      "datasource": {"type":"prometheus","uid":"crawler-prometheus"},
+      "gridPos": {"h":8,"w":12,"x":0,"y":8},
+      "targets": [{"expr":"histogram_quantile(0.95, sum by (le) (rate(crawler_decompilation_duration_seconds_bucket[5m])))","legendFormat":"p95","refId":"A"}],
+      "fieldConfig": {"defaults":{"unit":"s"},"overrides":[]}
+    },
+    {
+      "id": 4,
+      "title": "Decompilation failures",
+      "type": "timeseries",
+      "datasource": {"type":"prometheus","uid":"crawler-prometheus"},
+      "gridPos": {"h":8,"w":12,"x":12,"y":8},
+      "targets": [{"expr":"sum by (tool) (increase(crawler_decompilation_failures_total[5m]))","legendFormat":"{{tool}}","refId":"A"}],
+      "fieldConfig": {"defaults":{"unit":"short"},"overrides":[]}
+    },
+    {
+      "id": 5,
+      "title": "LLM tokens per second",
+      "type": "timeseries",
+      "datasource": {"type":"prometheus","uid":"crawler-prometheus"},
+      "gridPos": {"h":8,"w":12,"x":0,"y":16},
+      "targets": [{"expr":"sum by (provider, direction) (rate(crawler_llm_tokens_total[5m]))","legendFormat":"{{provider}} / {{direction}}","refId":"A"}],
+      "fieldConfig": {"defaults":{"unit":"ops"},"overrides":[]}
+    },
+    {
+      "id": 6,
+      "title": "LLM p95 request duration",
+      "type": "timeseries",
+      "datasource": {"type":"prometheus","uid":"crawler-prometheus"},
+      "gridPos": {"h":8,"w":12,"x":12,"y":16},
+      "targets": [{"expr":"histogram_quantile(0.95, sum by (le) (rate(crawler_llm_request_duration_seconds_bucket[5m])))","legendFormat":"p95","refId":"A"}],
+      "fieldConfig": {"defaults":{"unit":"s"},"overrides":[]}
+    }
+  ]
+}
