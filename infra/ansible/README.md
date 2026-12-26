@@ -41,9 +41,14 @@ documentation-only public addresses; it is not a deployment inventory.
   destinations for the sensor package mirror and approved registry or
   reverse proxy. Configure the matching HTTPS Apt mirror before first
   boot: the closed defaults intentionally permit no HTTPS destinations on
-  sensors. Pre-stage images or allow the required registry endpoints
-  and redirects; approve private artifact storage HTTPS destinations
-  separately if the Go shipper uses them. Do not allow general web access.
+  sensors. Include the sensor image's bootstrap resolvers in the DNS
+  allowlist. The cloud firewall controls bootstrap egress, and Ansible
+  applies the host egress allowlist. After changing the allowlist,
+  regenerate the inventory and run the sensor playbook; the change does
+  not replace existing servers. Pre-stage images or allow the required
+  registry endpoints and redirects; approve private artifact storage
+  HTTPS destinations separately if the Go shipper uses them. Do not
+  allow general web access.
 - Confirm quota, location/server-type availability, image manifests for
   both CPU architectures, and the RGW/S3 backend's conditional lockfile
   behavior with your real account before relying on it. The load balancer

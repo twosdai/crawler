@@ -24,13 +24,11 @@ locals {
   cloud_init_hosts = merge(local.core, var.sensors)
   cloud_init = {
     for name, host in local.cloud_init_hosts : name => templatefile("${path.module}/cloud-init/base.yaml.tftpl", {
-      ssh_keys     = values(var.ssh_public_keys)
-      admin_cidrs  = var.admin_wireguard_cidrs
-      wg_ip        = host.wg_ip
-      admin_peer   = var.wireguard_admin_peer
-      sensor       = contains(keys(var.sensors), name)
-      egress_rules = local.sensor_egress_rules
-      apt_mirror   = contains(keys(var.sensors), name) ? var.sensor_apt_mirror : ""
+      ssh_keys    = values(var.ssh_public_keys)
+      admin_cidrs = var.admin_wireguard_cidrs
+      wg_ip       = host.wg_ip
+      admin_peer  = var.wireguard_admin_peer
+      apt_mirror  = contains(keys(var.sensors), name) ? var.sensor_apt_mirror : ""
     })
   }
 }

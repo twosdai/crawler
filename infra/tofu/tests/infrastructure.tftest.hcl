@@ -126,3 +126,24 @@ run "reject_admin_ports_and_unknown_overrides" {
     hcloud_firewall.core,
   ]
 }
+
+run "sensor_egress_updates_do_not_change_bootstrap" {
+  command = plan
+
+  variables {
+    sensor_https_cidrs = ["192.0.2.55/32"]
+  }
+
+  assert {
+    condition = alltrue([
+      for name, sensor in hcloud_server.sensors :
+      !strcontains(sensor.user_data, "192.0.2.55") &&
+      anytrue([
+        for rule in hcloud_firewall.sensor[name].rule :
+        rule.direction == "out" && rule.protocol == "tcp" && rule.port == "443" &&
+        contains(rule.destination_ips, "192.0.2.55/32")
+      ])
+    ])
+    error_message = "HTTPS egress changes belong in the firewall, not the sensor bootstrap configuration."
+  }
+}

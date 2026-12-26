@@ -65,28 +65,7 @@ write_files:
         chain forward {
           type filter hook forward priority -10; policy drop;
         }
-        chain output {
-          type filter hook output priority filter; policy ${sensor ? "drop" : "accept"};
-%{ if sensor ~}
-          oifname "lo" accept
-          ct state established,related accept
-          udp sport 68 udp dport 67 accept
-%{ for rule in values(egress_rules) ~}
-%{ if length(rule.cidrs) > 0 ~}
-          ip daddr { ${join(", ", rule.cidrs)} } ${rule.protocol} dport ${rule.port} accept
-%{ endif ~}
-%{ endfor ~}
-%{ endif ~}
-        }
       }
-%{ if sensor && length(egress_rules.dns_udp.cidrs) > 0 ~}
-  - path: /etc/systemd/resolved.conf.d/60-crawler.conf
-    permissions: "0644"
-    content: |
-      [Resolve]
-      DNS=${join(" ", [for cidr in egress_rules.dns_udp.cidrs : cidrhost(cidr, 0)])}
-      Domains=~.
-%{ endif ~}
 %{ if admin_peer != null ~}
   - path: /usr/local/sbin/crawler-bootstrap-wireguard
     permissions: "0700"
@@ -108,7 +87,6 @@ write_files:
 %{ endif ~}
 runcmd:
   - [systemctl, enable, --now, nftables]
-  - [systemctl, restart, systemd-resolved]
 %{ if admin_peer != null ~}
   - [/usr/local/sbin/crawler-bootstrap-wireguard]
 %{ endif ~}

@@ -81,6 +81,10 @@ resource "hcloud_server" "sensors" {
   ssh_keys     = [for key in hcloud_ssh_key.operator : key.id]
   labels       = { role = "sensor", environment = var.environment }
 
+  lifecycle {
+    ignore_changes = [user_data]
+  }
+
   public_net {
     ipv4_enabled = true
     ipv6_enabled = false
