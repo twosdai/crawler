@@ -20,16 +20,20 @@ import (
 	"github.com/twosdai/crawler/internal/storage"
 )
 
+type listenerConfig struct {
+	addr, certFile, keyFile string
+}
+
 func main() {
 	logger := observability.NewLogger(os.Stdout)
-	addr, cfg, err := loadConfig(os.Getenv)
+	listener, cfg, err := loadConfig(os.Getenv)
 	if err != nil {
 		logger.Error("invalid API configuration", "error", err)
 		os.Exit(1)
 	}
 	cfg.Logger = logger
 	server := &http.Server{
-		Addr:              addr,
+		Addr:              listener.addr,
 		Handler:           api.NewHandlerWithConfig(cfg),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
@@ -37,15 +41,21 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	logger.Info("starting API", "addr", server.Addr)
-	if err := serve(ctx, server); err != nil {
+	if err := serve(ctx, server, listener); err != nil {
 		logger.Error("API stopped", "error", err)
 		os.Exit(1)
 	}
 }
 
-func serve(ctx context.Context, server *http.Server) error {
+func serve(ctx context.Context, server *http.Server, listener listenerConfig) error {
 	done := make(chan error, 1)
-	go func() { done <- server.ListenAndServe() }()
+	go func() {
+		if listener.certFile != "" {
+			done <- server.ListenAndServeTLS(listener.certFile, listener.keyFile)
+			return
+		}
+		done <- server.ListenAndServe()
+	}()
 	select {
 	case err := <-done:
 		return err
@@ -64,27 +74,35 @@ func serve(ctx context.Context, server *http.Server) error {
 	}
 }
 
-func loadConfig(getenv func(string) string) (string, api.Config, error) {
+func loadConfig(getenv func(string) string) (listenerConfig, api.Config, error) {
 	var cfg api.Config
-	addr := getenv("API_ADDR")
-	if addr == "" {
-		addr = "127.0.0.1:8080"
+	listener := listenerConfig{
+		addr: getenv("API_ADDR"), certFile: getenv("API_TLS_CERT_FILE"), keyFile: getenv("API_TLS_KEY_FILE"),
 	}
-	host, _, err := net.SplitHostPort(addr)
+	if listener.addr == "" {
+		listener.addr = "127.0.0.1:8080"
+	}
+	host, _, err := net.SplitHostPort(listener.addr)
 	if err != nil {
-		return "", cfg, errors.New("API_ADDR must be host:port")
+		return listener, cfg, errors.New("API_ADDR must be host:port")
 	}
 	ip, _ := netip.ParseAddr(host)
-	local := ip.Unmap().IsLoopback()
+	local := strings.EqualFold(host, "localhost") || ip.Unmap().IsLoopback()
+	if (listener.certFile == "") != (listener.keyFile == "") {
+		return listener, cfg, errors.New("API_TLS_CERT_FILE and API_TLS_KEY_FILE must be set together")
+	}
 	seed := local
 	if value := getenv("API_SEED_DEMO"); value != "" {
 		seed, err = strconv.ParseBool(value)
 		if err != nil {
-			return "", cfg, errors.New("API_SEED_DEMO must be a boolean")
+			return listener, cfg, errors.New("API_SEED_DEMO must be a boolean")
 		}
 	}
 	if seed && !local {
-		return "", cfg, errors.New("API_SEED_DEMO requires a loopback IP in API_ADDR")
+		return listener, cfg, errors.New("API_SEED_DEMO requires a loopback address in API_ADDR")
+	}
+	if !local && listener.certFile == "" && getenv("API_ALLOW_INSECURE_REMOTE") != "true" {
+		return listener, cfg, errors.New("refusing plaintext HTTP on a non-loopback address: set API_TLS_CERT_FILE and API_TLS_KEY_FILE or explicitly set API_ALLOW_INSECURE_REMOTE=true")
 	}
 	if seed {
 		cfg.Store = storage.NewSampleMemoryStore()
@@ -92,12 +110,12 @@ func loadConfig(getenv func(string) string) (string, api.Config, error) {
 	if value := getenv("API_RATE_LIMIT_RPM"); value != "" {
 		rpm, err := strconv.ParseInt(value, 10, 32)
 		if err != nil || rpm <= 0 {
-			return "", cfg, errors.New("API_RATE_LIMIT_RPM must be a positive integer")
+			return listener, cfg, errors.New("API_RATE_LIMIT_RPM must be a positive integer")
 		}
 		cfg.RateLimitRPM = int(rpm)
 	}
 	cfg.Keys, err = parseKeys(getenv("API_KEYS"))
-	return addr, cfg, err
+	return listener, cfg, err
 }
 
 func parseKeys(value string) ([]api.APIKey, error) {
