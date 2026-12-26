@@ -33,3 +33,5 @@ services:
         condition: service_healthy
     ports:
       - "{{ wg_ip }}:64297:5601/tcp"
+    volumes:
+      - ./kibana.yml:/usr/share/kibana/config/kibana.yml:ro

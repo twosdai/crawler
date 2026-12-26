@@ -30,13 +30,20 @@
     mode: '0644'
   register: tpot_hive_compose
 
+- name: Configure Kibana for direct WireGuard access without a base path
+  ansible.builtin.template:
+    src: kibana.yml.j2
+    dest: "{{ crawler_root }}/hive/kibana.yml"
+    mode: '0644'
+  register: tpot_hive_kibana
+
 - name: Start Hive services
   ansible.builtin.include_role:
     name: common
     tasks_from: compose
   vars:
     common_compose_name: hive
-    common_compose_changed: "{{ tpot_hive_compose.changed }}"
+    common_compose_changed: "{{ tpot_hive_compose.changed or tpot_hive_kibana.changed }}"
 
 - name: Provision the Go sessionizer
   ansible.builtin.include_role:
