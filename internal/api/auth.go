@@ -91,15 +91,14 @@ func newAuthorizer(cfg Config) authorizer {
 	return a
 }
 
-func requestKey(r *http.Request) string {
-	if auth := r.Header.Get("Authorization"); auth != "" {
-		parts := strings.Fields(auth)
-		if len(parts) == 2 && strings.EqualFold(parts[0], "Bearer") {
-			return parts[1]
+func (a authorizer) requestKey(r *http.Request) *authorizedKey {
+	parts := strings.Fields(r.Header.Get("Authorization"))
+	if len(parts) == 2 && strings.EqualFold(parts[0], "Bearer") {
+		if key := a.authenticate(parts[1]); key != nil {
+			return key
 		}
-		return ""
 	}
-	return r.Header.Get("X-API-Key")
+	return a.authenticate(r.Header.Get("X-API-Key"))
 }
 
 func (a authorizer) authenticate(secret string) *authorizedKey {
@@ -119,7 +118,7 @@ func (a authorizer) authenticate(secret string) *authorizedKey {
 func (a authorizer) requireRead(next func(http.ResponseWriter, *http.Request, *authorizedKey)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		key := a.authenticate(requestKey(r))
+		key := a.requestKey(r)
 		if key == nil {
 			w.Header().Set("WWW-Authenticate", "Bearer")
 			writeError(w, http.StatusUnauthorized, "missing or invalid API key")

@@ -108,6 +108,34 @@ func TestQueries(t *testing.T) {
 	}
 }
 
+func TestAPIKeyWithAuthorizationHeader(t *testing.T) {
+	h := NewHandlerWithConfig(Config{Keys: []APIKey{
+		key("reader", "read"), key("restricted", "samples:raw"),
+	}})
+	for _, tc := range []struct {
+		name, authorization, apiKey string
+		status                      int
+	}{
+		{"other scheme", "Basic proxy", "reader", http.StatusOK},
+		{"unrelated bearer", "Bearer proxy", "reader", http.StatusOK},
+		{"malformed bearer", "Bearer", "reader", http.StatusOK},
+		{"both valid, bearer takes precedence", "Bearer restricted", "reader", http.StatusForbidden},
+		{"valid bearer", "Bearer reader", "invalid", http.StatusOK},
+		{"both invalid", "Bearer proxy", "invalid", http.StatusUnauthorized},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodGet, "/v1/attacks", nil)
+			req.Header.Set("Authorization", tc.authorization)
+			req.Header.Set("X-API-Key", tc.apiKey)
+			h.ServeHTTP(rec, req)
+			if rec.Code != tc.status {
+				t.Fatalf("got %d, want %d: %s", rec.Code, tc.status, rec.Body.String())
+			}
+		})
+	}
+}
+
 func TestRateLimit(t *testing.T) {
 	now := time.Unix(1000, 0)
 	limited := key("limited", "read")
