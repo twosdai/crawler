@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"sort"
 	"strings"
 	"sync"
 )
@@ -33,6 +34,33 @@ func NormalizeCommands(commands []string) []string {
 // NormalizedCommandSequenceHash computes a deterministic SHA-256 hash over normalized commands.
 func NormalizedCommandSequenceHash(commands []string) [sha256.Size]byte {
 	return CommandSequenceHash(NormalizeCommands(commands))
+}
+
+// SessionDedupKey combines normalized commands and sorted payload SHA-256s so repeat commands
+// delivering a different payload trigger a fresh AI analysis instead of reusing a stale verdict.
+func SessionDedupKey(commands []string, payloadSHAs []string) [sha256.Size]byte {
+	normCmds := NormalizeCommands(commands)
+	if len(payloadSHAs) == 0 {
+		return CommandSequenceHash(normCmds)
+	}
+	shas := make([]string, 0, len(payloadSHAs))
+	seen := make(map[string]struct{}, len(payloadSHAs))
+	for _, s := range payloadSHAs {
+		s = strings.ToLower(strings.TrimSpace(s))
+		if s == "" {
+			continue
+		}
+		if _, ok := seen[s]; !ok {
+			seen[s] = struct{}{}
+			shas = append(shas, s)
+		}
+	}
+	sort.Strings(shas)
+	tokens := make([]string, 0, len(normCmds)+1+len(shas))
+	tokens = append(tokens, normCmds...)
+	tokens = append(tokens, "\x00payloads")
+	tokens = append(tokens, shas...)
+	return CommandSequenceHash(tokens)
 }
 
 // CachedSessionAnalysis holds a previously computed AI analysis keyed by command-sequence hash.

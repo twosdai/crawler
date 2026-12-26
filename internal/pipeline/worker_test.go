@@ -72,6 +72,22 @@ func TestOrchestratorEndToEndWithFixturesAndDedup(t *testing.T) {
 	if orch.Stats.PayloadCacheHits.Load() != 1 {
 		t.Errorf("expected 1 payload cache hit, got %d", orch.Stats.PayloadCacheHits.Load())
 	}
+
+	// Third session: same commands but a different payload SHA-256 -> must NOT reuse stale AI verdict.
+	changedJob := jobs[1]
+	changedJob.JobID = "job-changed-payload"
+	changedJob.SessionID = "sess-wave-03"
+	changedJob.PayloadSHAs = []string{"0000000000000000000000000000000000000000000000000000000000000001"}
+	r3, err := orch.ProcessJob(ctx, changedJob)
+	if err != nil {
+		t.Fatalf("ProcessJob(changed): %v", err)
+	}
+	if r3.Deduplicated {
+		t.Error("session with changed payload SHA-256 must not reuse stale AI verdict")
+	}
+	if mockAI.Calls() != 2 {
+		t.Errorf("expected 2 AI invocations after changed payload, got %d", mockAI.Calls())
+	}
 }
 
 func TestOpenAICompatibleProvider(t *testing.T) {

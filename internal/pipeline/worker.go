@@ -204,6 +204,7 @@ func (o *Orchestrator) ProcessJob(ctx context.Context, job AnalysisJob) (Pipelin
 	cmdHashHex := hex.EncodeToString(cmdHash[:])
 
 	payloadSHAs := collectPayloadSHAs(job.PayloadSHAs, timeline.DroppedFiles)
+	dedupKey := SessionDedupKey(timeline.Commands, payloadSHAs)
 
 	// 3. Static analysis & decompilation per unique payload SHA-256 (deduplicated by SHA-256).
 	var payloadResults []StaticAnalysisResult
@@ -272,14 +273,14 @@ func (o *Orchestrator) ProcessJob(ctx context.Context, job AnalysisJob) (Pipelin
 	}
 
 	if len(timeline.Commands) > 0 {
-		cachedSess, found, err := o.Dedup.LookupSession(ctx, cmdHash)
+		cachedSess, found, err := o.Dedup.LookupSession(ctx, dedupKey)
 		if err != nil {
 			return PipelineReport{}, fmt.Errorf("lookup session dedup: %w", err)
 		}
 		if found {
 			var priorAI AIAnalysisResult
 			if err := json.Unmarshal(cachedSess.AnalysisJSON, &priorAI); err == nil {
-				_ = o.Dedup.LinkSession(ctx, cmdHash, timeline.SessionID)
+				_ = o.Dedup.LinkSession(ctx, dedupKey, timeline.SessionID)
 				report.Deduplicated = true
 				report.ReusedFromSessionID = cachedSess.CanonicalSessionID
 				report.AIAnalysis = &priorAI
@@ -312,7 +313,7 @@ func (o *Orchestrator) ProcessJob(ctx context.Context, job AnalysisJob) (Pipelin
 
 	if len(timeline.Commands) > 0 {
 		if aiJSON, err := json.Marshal(aiRes); err == nil {
-			_ = o.Dedup.StoreSession(ctx, cmdHash, CachedSessionAnalysis{
+			_ = o.Dedup.StoreSession(ctx, dedupKey, CachedSessionAnalysis{
 				CommandHashHex:     cmdHashHex,
 				CanonicalSessionID: timeline.SessionID,
 				LinkedSessions:     []string{timeline.SessionID},
