@@ -45,7 +45,7 @@ groups:
           summary: "Analysis queue depth exceeds 100 jobs"
       - alert: DecompilationFailureSpike
         expr: sum by (tool) (increase(crawler_decompilation_failures_total{job="crawler-worker"}[5m])) > 5
-        for: 5m
+        for: 1m
         labels:
           severity: warning
         annotations:
