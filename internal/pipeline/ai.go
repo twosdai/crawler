@@ -1,0 +1,356 @@
+package pipeline
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"sync/atomic"
+	"time"
+)
+
+// MITRETechnique maps an observed behavior to the MITRE ATT&CK framework.
+type MITRETechnique struct {
+	Tactic        string `json:"tactic"`
+	TechniqueID   string `json:"technique_id"`
+	TechniqueName string `json:"technique_name"`
+	Evidence      string `json:"evidence,omitempty"`
+}
+
+// SuggestedRule holds a candidate YARA or Sigma detection rule generated from an attack.
+type SuggestedRule struct {
+	Format string `json:"format"` // "yara" or "sigma"
+	Name   string `json:"name"`
+	Rule   string `json:"rule"`
+}
+
+// AIAnalysisRequest is the structured input sent to an AIProvider.
+type AIAnalysisRequest struct {
+	Timeline ReplayTimeline         `json:"timeline"`
+	Payloads []StaticAnalysisResult `json:"payloads,omitempty"`
+	IOCs     IOCSet                 `json:"iocs"`
+}
+
+// AIAnalysisResult is the strict-schema structured output expected from an AIProvider.
+type AIAnalysisResult struct {
+	Narrative           string           `json:"narrative"`
+	Intent              string           `json:"intent"`
+	SophisticationScore int              `json:"sophistication_score"`
+	MITREAttack         []MITRETechnique `json:"mitre_attack"`
+	PayloadBehavior     string           `json:"payload_behavior"`
+	IOCs                IOCSet           `json:"iocs"`
+	SuggestedRules      []SuggestedRule  `json:"suggested_rules,omitempty"`
+	Provider            string           `json:"provider,omitempty"`
+	Model               string           `json:"model,omitempty"`
+	PromptTokens        int              `json:"prompt_tokens,omitempty"`
+	CompletionTokens    int              `json:"completion_tokens,omitempty"`
+}
+
+// Validate enforces the required JSON schema contract on AI analysis outputs.
+func (r AIAnalysisResult) Validate() error {
+	if strings.TrimSpace(r.Narrative) == "" {
+		return errors.New("ai analysis narrative must not be empty")
+	}
+	if strings.TrimSpace(r.Intent) == "" {
+		return errors.New("ai analysis intent must not be empty")
+	}
+	if r.SophisticationScore < 1 || r.SophisticationScore > 10 {
+		return fmt.Errorf("ai analysis sophistication_score must be between 1 and 10, got %d", r.SophisticationScore)
+	}
+	for i, t := range r.MITREAttack {
+		if strings.TrimSpace(t.TechniqueID) == "" || strings.TrimSpace(t.TechniqueName) == "" {
+			return fmt.Errorf("mitre_attack[%d] requires technique_id and technique_name", i)
+		}
+	}
+	return nil
+}
+
+// AIProvider abstracts the LLM analysis stage so real providers and mocks are interchangeable.
+type AIProvider interface {
+	AnalyzeAttack(ctx context.Context, req AIAnalysisRequest) (AIAnalysisResult, error)
+}
+
+// MockAIProvider is a deterministic offline AIProvider for tests and local pipeline runs.
+type MockAIProvider struct {
+	Response *AIAnalysisResult
+	Err      error
+	calls    atomic.Int64
+}
+
+// Calls returns how many times AnalyzeAttack has been invoked.
+func (m *MockAIProvider) Calls() int64 {
+	return m.calls.Load()
+}
+
+// AnalyzeAttack returns the configured response/error or synthesizes a deterministic schema-valid analysis.
+func (m *MockAIProvider) AnalyzeAttack(ctx context.Context, req AIAnalysisRequest) (AIAnalysisResult, error) {
+	if err := ctx.Err(); err != nil {
+		return AIAnalysisResult{}, err
+	}
+	m.calls.Add(1)
+	if m.Err != nil {
+		return AIAnalysisResult{}, m.Err
+	}
+	if m.Response != nil {
+		cp := *m.Response
+		if err := cp.Validate(); err != nil {
+			return AIAnalysisResult{}, err
+		}
+		return cp, nil
+	}
+
+	intent := "reconnaissance"
+	score := 3
+	var techniques []MITRETechnique
+
+	if len(req.Timeline.Credentials) > 0 {
+		techniques = append(techniques, MITRETechnique{
+			Tactic:        "Credential Access",
+			TechniqueID:   "T1110",
+			TechniqueName: "Brute Force",
+			Evidence:      fmt.Sprintf("%d credential attempts", len(req.Timeline.Credentials)),
+		})
+	}
+	if len(req.Timeline.Commands) > 0 {
+		techniques = append(techniques, MITRETechnique{
+			Tactic:        "Execution",
+			TechniqueID:   "T1059.004",
+			TechniqueName: "Unix Shell",
+			Evidence:      req.Timeline.Commands[0],
+		})
+	}
+	if len(req.Timeline.DroppedFiles) > 0 || len(req.IOCs.URLs) > 0 {
+		intent = "botnet_recruitment"
+		score = 5
+		techniques = append(techniques, MITRETechnique{
+			Tactic:        "Command and Control",
+			TechniqueID:   "T1105",
+			TechniqueName: "Ingress Tool Transfer",
+			Evidence:      firstNonEmpty(firstSlice(req.IOCs.URLs), "dropped payload"),
+		})
+	}
+	if len(req.IOCs.Persistence) > 0 {
+		score += 2
+		techniques = append(techniques, MITRETechnique{
+			Tactic:        "Persistence",
+			TechniqueID:   "T1053.003",
+			TechniqueName: "Cron",
+			Evidence:      strings.Join(req.IOCs.Persistence, ", "),
+		})
+	}
+	for _, p := range req.Payloads {
+		for _, rule := range p.RuleMatches {
+			if rule == "cryptominer_stratum" {
+				intent = "cryptominer"
+				score = 7
+			}
+		}
+		if p.DeobfuscationLayers > 0 {
+			score++
+			techniques = append(techniques, MITRETechnique{
+				Tactic:        "Defense Evasion",
+				TechniqueID:   "T1027",
+				TechniqueName: "Obfuscated Files or Information",
+				Evidence:      fmt.Sprintf("%d obfuscation layers decoded", p.DeobfuscationLayers),
+			})
+		}
+	}
+	if score > 10 {
+		score = 10
+	}
+
+	payloadSummary := "No payloads dropped during session."
+	if len(req.Payloads) > 0 {
+		var parts []string
+		for _, p := range req.Payloads {
+			parts = append(parts, fmt.Sprintf("%s (%s, %d bytes, tool=%s)", p.Filename, p.Format, p.SizeBytes, p.DecompilerUsed))
+		}
+		payloadSummary = "Analyzed payloads: " + strings.Join(parts, "; ")
+	}
+
+	narrative := fmt.Sprintf("Session %s from %s executed %d command(s) with %d dropped file(s); classified as %s.",
+		firstNonEmpty(req.Timeline.SessionID, "unknown"),
+		firstNonEmpty(req.Timeline.SrcIP, "unknown-ip"),
+		len(req.Timeline.Commands),
+		len(req.Timeline.DroppedFiles),
+		intent,
+	)
+
+	var rules []SuggestedRule
+	if len(req.IOCs.URLs) > 0 {
+		rules = append(rules, SuggestedRule{
+			Format: "sigma",
+			Name:   "honeypot_observed_payload_url",
+			Rule:   fmt.Sprintf("detection:\n  selection:\n    CommandLine|contains: '%s'\n  condition: selection", req.IOCs.URLs[0]),
+		})
+	}
+
+	res := AIAnalysisResult{
+		Narrative:           narrative,
+		Intent:              intent,
+		SophisticationScore: score,
+		MITREAttack:         techniques,
+		PayloadBehavior:     payloadSummary,
+		IOCs:                req.IOCs,
+		SuggestedRules:      rules,
+		Provider:            "mock",
+		Model:               "mock-deterministic-v1",
+	}
+	return res, res.Validate()
+}
+
+// OpenAICompatibleConfig configures an HTTP OpenAI-compatible chat completions provider.
+type OpenAICompatibleConfig struct {
+	Endpoint string
+	APIKey   string
+	Model    string
+	Client   *http.Client
+}
+
+// OpenAICompatibleProvider calls an OpenAI-compatible JSON chat completions API.
+type OpenAICompatibleProvider struct {
+	endpoint string
+	apiKey   string
+	model    string
+	client   *http.Client
+}
+
+// NewOpenAICompatibleProvider creates a validated OpenAICompatibleProvider.
+func NewOpenAICompatibleProvider(cfg OpenAICompatibleConfig) (*OpenAICompatibleProvider, error) {
+	if strings.TrimSpace(cfg.Endpoint) == "" {
+		return nil, errors.New("llm endpoint must not be blank")
+	}
+	if strings.TrimSpace(cfg.APIKey) == "" {
+		return nil, errors.New("llm api key must not be blank")
+	}
+	if strings.TrimSpace(cfg.Model) == "" {
+		return nil, errors.New("llm model must not be blank")
+	}
+	client := cfg.Client
+	if client == nil {
+		client = &http.Client{Timeout: 60 * time.Second}
+	}
+	return &OpenAICompatibleProvider{
+		endpoint: strings.TrimRight(cfg.Endpoint, "/"),
+		apiKey:   cfg.APIKey,
+		model:    cfg.Model,
+		client:   client,
+	}, nil
+}
+
+// AnalyzeAttack sends the structured timeline, payloads, and IOCs to the LLM and validates its JSON response.
+func (p *OpenAICompatibleProvider) AnalyzeAttack(ctx context.Context, req AIAnalysisRequest) (AIAnalysisResult, error) {
+	reqPayload, err := json.Marshal(req)
+	if err != nil {
+		return AIAnalysisResult{}, fmt.Errorf("marshal ai request: %w", err)
+	}
+
+	body := map[string]any{
+		"model": p.model,
+		"response_format": map[string]string{
+			"type": "json_object",
+		},
+		"messages": []map[string]string{
+			{
+				"role":    "system",
+				"content": "You are a malware and honeypot analyst. Respond with a single JSON object matching keys: narrative, intent, sophistication_score (1-10), mitre_attack ([{tactic,technique_id,technique_name,evidence}]), payload_behavior, iocs, suggested_rules.",
+			},
+			{
+				"role":    "user",
+				"content": string(reqPayload),
+			},
+		},
+	}
+	bodyBytes, err := json.Marshal(body)
+	if err != nil {
+		return AIAnalysisResult{}, err
+	}
+
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, p.endpoint+"/chat/completions", bytes.NewReader(bodyBytes))
+	if err != nil {
+		return AIAnalysisResult{}, err
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set("Authorization", "Bearer "+p.apiKey)
+
+	resp, err := p.client.Do(httpReq)
+	if err != nil {
+		return AIAnalysisResult{}, fmt.Errorf("llm request failed: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	if err != nil {
+		return AIAnalysisResult{}, fmt.Errorf("read llm response: %w", err)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return AIAnalysisResult{}, fmt.Errorf("llm endpoint returned status %d", resp.StatusCode)
+	}
+
+	var envelope struct {
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+		} `json:"choices"`
+		Usage struct {
+			PromptTokens     int `json:"prompt_tokens"`
+			CompletionTokens int `json:"completion_tokens"`
+		} `json:"usage"`
+	}
+	if err := json.Unmarshal(respBytes, &envelope); err != nil {
+		return AIAnalysisResult{}, fmt.Errorf("decode llm envelope: %w", err)
+	}
+	if len(envelope.Choices) == 0 {
+		return AIAnalysisResult{}, errors.New("llm response contained no choices")
+	}
+
+	var result AIAnalysisResult
+	if err := json.Unmarshal([]byte(envelope.Choices[0].Message.Content), &result); err != nil {
+		return AIAnalysisResult{}, fmt.Errorf("decode llm analysis json: %w", err)
+	}
+	result.Provider = "openai-compatible"
+	result.Model = p.model
+	result.PromptTokens = envelope.Usage.PromptTokens
+	result.CompletionTokens = envelope.Usage.CompletionTokens
+	if err := result.Validate(); err != nil {
+		return AIAnalysisResult{}, fmt.Errorf("invalid llm schema: %w", err)
+	}
+	return result, nil
+}
+
+// AIAnalyzerAdapter adapts AIProvider to the scaffold Analyzer interface.
+type AIAnalyzerAdapter struct {
+	Provider AIProvider
+}
+
+// Analyze unmarshals a ReplayTimeline JSON payload and returns JSON-encoded AIAnalysisResult.
+func (a AIAnalyzerAdapter) Analyze(ctx context.Context, replay []byte) ([]byte, error) {
+	if a.Provider == nil {
+		return nil, errors.New("ai provider must not be nil")
+	}
+	var tl ReplayTimeline
+	if err := json.Unmarshal(replay, &tl); err != nil {
+		return nil, fmt.Errorf("unmarshal replay timeline: %w", err)
+	}
+	iocs := ExtractIOCs(strings.Join(tl.Commands, "\n") + "\n" + tl.Transcript)
+	res, err := a.Provider.AnalyzeAttack(ctx, AIAnalysisRequest{
+		Timeline: tl,
+		IOCs:     iocs,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(res)
+}
+
+func firstSlice(items []string) string {
+	if len(items) == 0 {
+		return ""
+	}
+	return items[0]
+}

@@ -1,0 +1,499 @@
+package pipeline
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"debug/elf"
+	"debug/pe"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"math"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// PayloadFormat identifies the detected binary or script type of an artifact.
+type PayloadFormat string
+
+const (
+	FormatELF        PayloadFormat = "elf"
+	FormatPE         PayloadFormat = "pe"
+	FormatMachO      PayloadFormat = "macho"
+	FormatJavaJAR    PayloadFormat = "java_jar"
+	FormatBash       PayloadFormat = "bash"
+	FormatPython     PayloadFormat = "python"
+	FormatPHP        PayloadFormat = "php"
+	FormatPowerShell PayloadFormat = "powershell"
+	FormatUnknown    PayloadFormat = "unknown"
+)
+
+// StaticAnalysisResult contains the triage, decompilation/deobfuscation, and IOC output for one payload.
+type StaticAnalysisResult struct {
+	SHA256              string        `json:"sha256"`
+	Filename            string        `json:"filename,omitempty"`
+	SizeBytes           int64         `json:"size_bytes"`
+	Format              PayloadFormat `json:"format"`
+	Architecture        string        `json:"architecture,omitempty"`
+	Entropy             float64       `json:"entropy"`
+	Sections            []string      `json:"sections,omitempty"`
+	Imports             []string      `json:"imports,omitempty"`
+	Strings             []string      `json:"strings,omitempty"`
+	RuleMatches         []string      `json:"rule_matches,omitempty"`
+	DecompilerUsed      string        `json:"decompiler_used"`
+	DecompiledCode      string        `json:"decompiled_code,omitempty"`
+	DeobfuscationLayers int           `json:"deobfuscation_layers,omitempty"`
+	IOCs                IOCSet        `json:"iocs"`
+	SandboxIsolated     bool          `json:"sandbox_isolated"`
+	Warnings            []string      `json:"warnings,omitempty"`
+}
+
+// SandboxConfig enforces air-gapped container isolation limits for binary decompilation.
+type SandboxConfig struct {
+	DockerBinary string
+	GhidraImage  string
+	RizinImage   string
+	JadxImage    string
+	NetworkMode  string
+	MemoryMB     int
+	CPUs         string
+	PIDsLimit    int
+	Timeout      time.Duration
+}
+
+// DefaultSandboxConfig returns a hardened air-gapped sandbox configuration.
+func DefaultSandboxConfig() SandboxConfig {
+	return SandboxConfig{
+		DockerBinary: "docker",
+		GhidraImage:  "crawler/sandbox-ghidra:latest",
+		RizinImage:   "crawler/sandbox-rizin:latest",
+		JadxImage:    "crawler/sandbox-jadx:latest",
+		NetworkMode:  "none",
+		MemoryMB:     1024,
+		CPUs:         "2.0",
+		PIDsLimit:    64,
+		Timeout:      120 * time.Second,
+	}
+}
+
+// Validate refuses insecure or incomplete sandbox settings.
+func (c SandboxConfig) Validate() error {
+	if c.NetworkMode != "none" {
+		return fmt.Errorf("sandbox network mode must be \"none\", got %q", c.NetworkMode)
+	}
+	if c.MemoryMB <= 0 {
+		return errors.New("sandbox memory limit must be positive")
+	}
+	if c.PIDsLimit <= 0 {
+		return errors.New("sandbox pids limit must be positive")
+	}
+	if c.Timeout <= 0 {
+		return errors.New("sandbox timeout must be positive")
+	}
+	if strings.TrimSpace(c.DockerBinary) == "" {
+		return errors.New("docker binary must not be blank")
+	}
+	if strings.TrimSpace(c.GhidraImage) == "" {
+		return errors.New("ghidra image must not be blank")
+	}
+	return nil
+}
+
+// SandboxResult is returned by an isolated decompilation run.
+type SandboxResult struct {
+	Tool   string
+	Output string
+}
+
+// SandboxRunner executes binary decompilation inside an isolated, network-disabled environment.
+type SandboxRunner interface {
+	Decompile(ctx context.Context, format PayloadFormat, filename string, data []byte) (SandboxResult, error)
+}
+
+// CommandExecutor abstracts exec.CommandContext for deterministic unit testing of sandbox invocations.
+type CommandExecutor func(ctx context.Context, name string, args ...string) ([]byte, error)
+
+func defaultCommandExecutor(ctx context.Context, name string, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, name, args...)
+	return cmd.CombinedOutput()
+}
+
+// DockerSandboxRunner runs Ghidra Headless (with rizin fallback) or jadx inside ephemeral --network=none containers.
+type DockerSandboxRunner struct {
+	cfg  SandboxConfig
+	exec CommandExecutor
+}
+
+// NewDockerSandboxRunner creates a validated DockerSandboxRunner.
+func NewDockerSandboxRunner(cfg SandboxConfig, executor CommandExecutor) (*DockerSandboxRunner, error) {
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	if executor == nil {
+		executor = defaultCommandExecutor
+	}
+	return &DockerSandboxRunner{cfg: cfg, exec: executor}, nil
+}
+
+// BuildDockerArgs constructs the hardened air-gapped docker run argument list.
+func (r *DockerSandboxRunner) BuildDockerArgs(inputDir, outputDir, image string, toolCmd []string) []string {
+	args := []string{
+		"run", "--rm",
+		"--network=" + r.cfg.NetworkMode,
+		"--read-only",
+		"--cap-drop=ALL",
+		"--security-opt=no-new-privileges",
+		"--pids-limit=" + strconv.Itoa(r.cfg.PIDsLimit),
+		fmt.Sprintf("--memory=%dm", r.cfg.MemoryMB),
+		"--cpus=" + r.cfg.CPUs,
+		"--tmpfs", "/tmp:rw,noexec,nosuid,size=64m",
+		"-v", inputDir + ":/input:ro",
+		"-v", outputDir + ":/output:rw",
+		image,
+	}
+	args = append(args, toolCmd...)
+	return args
+}
+
+// Decompile writes the sample to an ephemeral temp directory and invokes the appropriate sandbox container.
+func (r *DockerSandboxRunner) Decompile(ctx context.Context, format PayloadFormat, filename string, data []byte) (SandboxResult, error) {
+	workDir, err := os.MkdirTemp("", "crawler-sandbox-*")
+	if err != nil {
+		return SandboxResult{}, fmt.Errorf("create sandbox workdir: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(workDir) }()
+
+	inputDir := filepath.Join(workDir, "input")
+	outputDir := filepath.Join(workDir, "output")
+	if err := os.MkdirAll(inputDir, 0o700); err != nil {
+		return SandboxResult{}, err
+	}
+	if err := os.MkdirAll(outputDir, 0o700); err != nil {
+		return SandboxResult{}, err
+	}
+
+	safeName := sanitizeSampleFilename(filename)
+	if err := os.WriteFile(filepath.Join(inputDir, safeName), data, 0o400); err != nil {
+		return SandboxResult{}, fmt.Errorf("stage sample: %w", err)
+	}
+
+	runCtx, cancel := context.WithTimeout(ctx, r.cfg.Timeout)
+	defer cancel()
+
+	switch format {
+	case FormatELF, FormatPE, FormatMachO:
+		ghidraCmd := []string{
+			"analyzeHeadless", "/tmp/ghidra_proj", "sample",
+			"-import", "/input/" + safeName,
+			"-postScript", "ExportDecompiledC.java", "/output/decompiled.c",
+			"-deleteProject",
+		}
+		ghidraArgs := r.BuildDockerArgs(inputDir, outputDir, r.cfg.GhidraImage, ghidraCmd)
+		out, err := r.exec(runCtx, r.cfg.DockerBinary, ghidraArgs...)
+		if err == nil {
+			if fileOut, readErr := os.ReadFile(filepath.Join(outputDir, "decompiled.c")); readErr == nil && len(fileOut) > 0 {
+				return SandboxResult{Tool: "ghidra", Output: string(fileOut)}, nil
+			}
+			return SandboxResult{Tool: "ghidra", Output: string(out)}, nil
+		}
+		// Fallback to rizin if Ghidra headless fails.
+		if strings.TrimSpace(r.cfg.RizinImage) != "" {
+			rizinCmd := []string{"rizin", "-q", "-c", "aaa;pdc", "/input/" + safeName}
+			rizinArgs := r.BuildDockerArgs(inputDir, outputDir, r.cfg.RizinImage, rizinCmd)
+			rOut, rErr := r.exec(runCtx, r.cfg.DockerBinary, rizinArgs...)
+			if rErr == nil {
+				return SandboxResult{Tool: "rizin", Output: string(rOut)}, nil
+			}
+			return SandboxResult{}, fmt.Errorf("ghidra failed (%v) and rizin fallback failed: %w", err, rErr)
+		}
+		return SandboxResult{}, fmt.Errorf("ghidra headless failed: %w", err)
+
+	case FormatJavaJAR:
+		if strings.TrimSpace(r.cfg.JadxImage) == "" {
+			return SandboxResult{}, errors.New("jadx image not configured")
+		}
+		jadxCmd := []string{"jadx", "-d", "/output/src", "/input/" + safeName}
+		jadxArgs := r.BuildDockerArgs(inputDir, outputDir, r.cfg.JadxImage, jadxCmd)
+		out, err := r.exec(runCtx, r.cfg.DockerBinary, jadxArgs...)
+		if err != nil {
+			return SandboxResult{}, fmt.Errorf("jadx headless failed: %w", err)
+		}
+		return SandboxResult{Tool: "jadx", Output: string(out)}, nil
+
+	default:
+		return SandboxResult{}, fmt.Errorf("unsupported binary format for container sandbox: %s", format)
+	}
+}
+
+func sanitizeSampleFilename(name string) string {
+	base := filepath.Base(strings.TrimSpace(name))
+	if base == "" || base == "." || base == "/" {
+		return "sample.bin"
+	}
+	var b strings.Builder
+	for _, r := range base {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '.' || r == '_' || r == '-' {
+			b.WriteRune(r)
+		}
+	}
+	if b.Len() == 0 {
+		return "sample.bin"
+	}
+	return b.String()
+}
+
+// StaticAnalyzer performs triage, rule matching, script deobfuscation, and optional sandboxed binary decompilation.
+type StaticAnalyzer struct {
+	Sandbox SandboxRunner
+}
+
+type triageRule struct {
+	name string
+	re   *regexp.Regexp
+}
+
+var defaultTriageRules = []triageRule{
+	{"dropper_download_exec", regexp.MustCompile(`(?i)(curl|wget|tftp|fetch)\s+.*https?://.*(\|\s*(ba)?sh|chmod\s+\+x)`)},
+	{"cryptominer_stratum", regexp.MustCompile(`(?i)(stratum\+tcp://|xmrig|monero|minerd|cryptonight)`)},
+	{"base64_obfuscation", regexp.MustCompile(`(?i)(base64\s+-d|b64decode|base64_decode|FromBase64String|-EncodedCommand)`)},
+	{"persistence_cron_or_ssh", regexp.MustCompile(`(?i)(crontab|/etc/cron|authorized_keys|systemctl\s+enable|/etc/rc\.local)`)},
+	{"history_or_log_tampering", regexp.MustCompile(`(?i)(unset\s+HISTFILE|HISTSIZE=0|rm\s+-rf?\s+/var/log)`)},
+}
+
+// Analyze inspects a payload deterministically and delegates binary decompilation to Sandbox when configured.
+func (a *StaticAnalyzer) Analyze(ctx context.Context, filename string, data []byte) (StaticAnalysisResult, error) {
+	if err := ctx.Err(); err != nil {
+		return StaticAnalysisResult{}, err
+	}
+
+	digest := sha256.Sum256(data)
+	format := DetectPayloadFormat(filename, data)
+
+	res := StaticAnalysisResult{
+		SHA256:         hex.EncodeToString(digest[:]),
+		Filename:       filename,
+		SizeBytes:      int64(len(data)),
+		Format:         format,
+		Entropy:        math.Round(ShannonEntropy(data)*1000) / 1000,
+		Strings:        ExtractStrings(data, 6, 100),
+		DecompilerUsed: "go-static",
+	}
+
+	switch format {
+	case FormatELF:
+		inspectELF(data, &res)
+	case FormatPE:
+		inspectPE(data, &res)
+	}
+
+	var corpus strings.Builder
+	corpus.WriteString(strings.Join(res.Strings, "\n"))
+	corpus.WriteByte('\n')
+
+	if isScriptFormat(format) {
+		deob := DeobfuscateScript(string(data))
+		res.DecompiledCode = deob.Deobfuscated
+		res.DeobfuscationLayers = deob.LayersDecoded
+		res.DecompilerUsed = "script-deobfuscator"
+		corpus.WriteString(deob.Original)
+		corpus.WriteByte('\n')
+		corpus.WriteString(deob.Deobfuscated)
+		corpus.WriteByte('\n')
+	} else if isBinaryDecompilable(format) {
+		if a.Sandbox != nil {
+			sbRes, err := a.Sandbox.Decompile(ctx, format, filename, data)
+			if err != nil {
+				res.Warnings = append(res.Warnings, fmt.Sprintf("sandbox decompilation failed: %v", err))
+			} else {
+				res.DecompilerUsed = sbRes.Tool
+				res.DecompiledCode = sbRes.Output
+				res.SandboxIsolated = true
+				corpus.WriteString(sbRes.Output)
+				corpus.WriteByte('\n')
+			}
+		} else {
+			res.Warnings = append(res.Warnings, "binary decompilation sandbox not configured; ran static triage only")
+		}
+	}
+
+	corpusText := corpus.String()
+	for _, rule := range defaultTriageRules {
+		if rule.re.MatchString(corpusText) {
+			res.RuleMatches = append(res.RuleMatches, rule.name)
+		}
+	}
+	sort.Strings(res.RuleMatches)
+	res.IOCs = ExtractIOCs(corpusText)
+
+	return res, nil
+}
+
+// DetectPayloadFormat identifies binary formats by magic bytes and scripts by shebang, extension, or syntax.
+func DetectPayloadFormat(filename string, data []byte) PayloadFormat {
+	if len(data) >= 4 {
+		switch {
+		case bytes.HasPrefix(data, []byte{0x7f, 'E', 'L', 'F'}):
+			return FormatELF
+		case bytes.HasPrefix(data, []byte{'M', 'Z'}):
+			return FormatPE
+		case bytes.HasPrefix(data, []byte{0xfe, 0xed, 0xfa, 0xce}),
+			bytes.HasPrefix(data, []byte{0xce, 0xfa, 0xed, 0xfe}),
+			bytes.HasPrefix(data, []byte{0xfe, 0xed, 0xfa, 0xcf}),
+			bytes.HasPrefix(data, []byte{0xcf, 0xfa, 0xed, 0xfe}):
+			return FormatMachO
+		case bytes.HasPrefix(data, []byte{'P', 'K', 0x03, 0x04}):
+			ext := strings.ToLower(filepath.Ext(filename))
+			if ext == ".jar" || ext == ".apk" || bytes.Contains(data, []byte("META-INF/")) || bytes.Contains(data, []byte("classes.dex")) {
+				return FormatJavaJAR
+			}
+		}
+	}
+
+	ext := strings.ToLower(filepath.Ext(filename))
+	switch ext {
+	case ".sh", ".bash":
+		return FormatBash
+	case ".py":
+		return FormatPython
+	case ".php":
+		return FormatPHP
+	case ".ps1":
+		return FormatPowerShell
+	case ".jar", ".apk":
+		return FormatJavaJAR
+	}
+
+	head := string(data)
+	if len(head) > 512 {
+		head = head[:512]
+	}
+	lower := strings.ToLower(head)
+	switch {
+	case strings.HasPrefix(lower, "#!/bin/sh"), strings.HasPrefix(lower, "#!/bin/bash"), strings.HasPrefix(lower, "#!/usr/bin/env bash"):
+		return FormatBash
+	case strings.HasPrefix(lower, "#!/usr/bin/env python"), strings.HasPrefix(lower, "#!/usr/bin/python"), strings.Contains(lower, "import base64"):
+		return FormatPython
+	case strings.Contains(lower, "<?php"):
+		return FormatPHP
+	case strings.Contains(lower, "frombase64string"), strings.Contains(lower, "invoke-expression"), strings.Contains(lower, "-encodedcommand"):
+		return FormatPowerShell
+	}
+
+	return FormatUnknown
+}
+
+func isScriptFormat(f PayloadFormat) bool {
+	switch f {
+	case FormatBash, FormatPython, FormatPHP, FormatPowerShell:
+		return true
+	default:
+		return false
+	}
+}
+
+func isBinaryDecompilable(f PayloadFormat) bool {
+	switch f {
+	case FormatELF, FormatPE, FormatMachO, FormatJavaJAR:
+		return true
+	default:
+		return false
+	}
+}
+
+func inspectELF(data []byte, res *StaticAnalysisResult) {
+	f, err := elf.NewFile(bytes.NewReader(data))
+	if err != nil {
+		res.Warnings = append(res.Warnings, fmt.Sprintf("elf header parse warning: %v", err))
+		return
+	}
+	defer func() { _ = f.Close() }()
+	res.Architecture = fmt.Sprintf("%s/%s", f.Class.String(), f.Machine.String())
+	for _, sec := range f.Sections {
+		if sec.Name != "" {
+			res.Sections = append(res.Sections, sec.Name)
+		}
+	}
+	if syms, err := f.ImportedSymbols(); err == nil {
+		for _, sym := range syms {
+			if sym.Name != "" {
+				res.Imports = append(res.Imports, sym.Name)
+			}
+		}
+	}
+}
+
+func inspectPE(data []byte, res *StaticAnalysisResult) {
+	f, err := pe.NewFile(bytes.NewReader(data))
+	if err != nil {
+		res.Warnings = append(res.Warnings, fmt.Sprintf("pe header parse warning: %v", err))
+		return
+	}
+	defer func() { _ = f.Close() }()
+	res.Architecture = fmt.Sprintf("pe/machine-0x%x", f.Machine)
+	for _, sec := range f.Sections {
+		if sec.Name != "" {
+			res.Sections = append(res.Sections, sec.Name)
+		}
+	}
+	if syms, err := f.ImportedSymbols(); err == nil {
+		res.Imports = append(res.Imports, syms...)
+	}
+}
+
+// ExtractStrings extracts printable ASCII strings of length >= minLen, capped at maxCount.
+func ExtractStrings(data []byte, minLen, maxCount int) []string {
+	if minLen <= 0 {
+		minLen = 4
+	}
+	var out []string
+	var cur bytes.Buffer
+	flush := func() {
+		if cur.Len() >= minLen {
+			out = append(out, cur.String())
+		}
+		cur.Reset()
+	}
+	for _, b := range data {
+		if b >= 0x20 && b <= 0x7e {
+			cur.WriteByte(b)
+		} else {
+			flush()
+			if maxCount > 0 && len(out) >= maxCount {
+				return out
+			}
+		}
+	}
+	flush()
+	if maxCount > 0 && len(out) > maxCount {
+		return out[:maxCount]
+	}
+	return out
+}
+
+// ShannonEntropy computes the byte-level Shannon entropy in bits per byte [0, 8].
+func ShannonEntropy(data []byte) float64 {
+	if len(data) == 0 {
+		return 0
+	}
+	var counts [256]int
+	for _, b := range data {
+		counts[b]++
+	}
+	total := float64(len(data))
+	var entropy float64
+	for _, c := range counts {
+		if c == 0 {
+			continue
+		}
+		p := float64(c) / total
+		entropy -= p * math.Log2(p)
+	}
+	return entropy
+}
