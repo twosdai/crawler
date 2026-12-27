@@ -39,10 +39,11 @@ filter {
     }
   } else if [type] == "Heralding" {
     date {
-      match => ["timestamp", "yyyy-MM-dd HH:mm:ss.SSSSSS"]
+      match => ["timestamp", "yyyy-MM-dd HH:mm:ss.SSSSSS", "ISO8601"]
       timezone => "UTC"
     }
     mutate {
+      remove_field => ["timestamp"]
       rename => {
         "source_ip" => "src_ip"
         "source_port" => "src_port"
@@ -51,7 +52,15 @@ filter {
         "protocol" => "proto"
       }
     }
-  } else if [type] in ["Dionaea", "ConPot"] {
+  } else if [type] == "ConPot" {
+    date { match => ["timestamp", "ISO8601"] }
+    mutate {
+      rename => {
+        "request" => "conpot_request"
+        "response" => "conpot_response"
+      }
+    }
+  } else if [type] == "Dionaea" {
     date { match => ["timestamp", "ISO8601"] }
   }
   if [type] in ["Cowrie", "ElasticPot", "Dionaea", "Ddospot", "ConPot", "Heralding"] {
