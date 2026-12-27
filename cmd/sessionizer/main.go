@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -114,7 +115,7 @@ func run(ctx context.Context, opts options, databaseURL string, logger *slog.Log
 		metrics:      reg,
 		logger:       logger,
 		seen:         make(map[string]struct{}),
-		jsonlOffsets: make(map[fileID]int64),
+		jsonlOffsets: make(map[fileID]jsonlState),
 	}
 	defer func() { _ = reader.Close() }()
 	logger.Info("starting sessionizer", "metrics_addr", opts.metricsAddr)
@@ -142,7 +143,7 @@ type spoolReader struct {
 	metrics      *observability.Registry
 	logger       *slog.Logger
 	seen         map[string]struct{}
-	jsonlOffsets map[fileID]int64
+	jsonlOffsets map[fileID]jsonlState
 	cowrieHandle *os.File
 	cowrieFile   fs.FileInfo
 	cowrieOffset int64
@@ -167,7 +168,7 @@ func (s *spoolReader) scan(ctx context.Context) error {
 		return s.ingest(ctx, s.opts.cowrie, shipper.ObjectMetadata{})
 	}
 	if s.jsonlOffsets == nil {
-		s.jsonlOffsets = make(map[fileID]int64)
+		s.jsonlOffsets = make(map[fileID]jsonlState)
 	}
 	var failures []error
 	type spoolObject struct {
@@ -260,6 +261,26 @@ func (s *spoolReader) scan(ctx context.Context) error {
 	return errors.Join(append(failures, err)...)
 }
 
+const jsonlFingerprintBytes = 256
+
+type jsonlState struct {
+	offset   int64
+	headLen  int
+	headHash [sha256.Size]byte
+}
+
+func fileHeadFingerprint(f *os.File, size int64) (int, [sha256.Size]byte, error) {
+	n := int(min(size, jsonlFingerprintBytes))
+	if n <= 0 {
+		return 0, [sha256.Size]byte{}, nil
+	}
+	buf := make([]byte, n)
+	if _, err := io.ReadFull(io.NewSectionReader(f, 0, int64(n)), buf); err != nil {
+		return 0, [sha256.Size]byte{}, err
+	}
+	return n, sha256.Sum256(buf), nil
+}
+
 func (s *spoolReader) ingestJSONLByInode(ctx context.Context, path string) error {
 	f, err := os.Open(path)
 	if err != nil {
@@ -274,9 +295,16 @@ func (s *spoolReader) ingestJSONLByInode(ctx context.Context, path string) error
 	if !hasID {
 		return s.ingest(ctx, path, shipper.ObjectMetadata{})
 	}
-	offset := s.jsonlOffsets[id]
+	state := s.jsonlOffsets[id]
+	offset := state.offset
 	if info.Size() < offset {
 		offset = 0
+	} else if offset > 0 && state.headLen > 0 {
+		buf := make([]byte, state.headLen)
+		if _, err := io.ReadFull(io.NewSectionReader(f, 0, int64(state.headLen)), buf); err != nil || sha256.Sum256(buf) != state.headHash {
+			// Inode was recycled or overwritten in place with different content.
+			offset = 0
+		}
 	}
 	if info.Size() == offset {
 		return nil
@@ -291,6 +319,7 @@ func (s *spoolReader) ingestJSONLByInode(ctx context.Context, path string) error
 	if len(data) == 0 {
 		return nil
 	}
+	consumed := len(data)
 	if err := s.ingestData(ctx, path, shipper.ObjectMetadata{}, data); err != nil {
 		complete := bytes.LastIndexByte(data, '\n') + 1
 		if complete <= 0 || complete == len(data) {
@@ -299,10 +328,18 @@ func (s *spoolReader) ingestJSONLByInode(ctx context.Context, path string) error
 		if retryErr := s.ingestData(ctx, path, shipper.ObjectMetadata{}, data[:complete]); retryErr != nil {
 			return retryErr
 		}
-		s.jsonlOffsets[id] = offset + int64(complete)
-		return nil
+		consumed = complete
 	}
-	s.jsonlOffsets[id] = offset + int64(len(data))
+	nextOffset := offset + int64(consumed)
+	headLen, headHash, err := fileHeadFingerprint(f, nextOffset)
+	if err != nil {
+		return err
+	}
+	s.jsonlOffsets[id] = jsonlState{
+		offset:   nextOffset,
+		headLen:  headLen,
+		headHash: headHash,
+	}
 	return nil
 }
 

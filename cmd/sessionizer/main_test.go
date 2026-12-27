@@ -386,6 +386,33 @@ func TestScanSpoolDirFollowsInodeRotation(t *testing.T) {
 	}
 }
 
+func TestScanSpoolDirDetectsRecycledInode(t *testing.T) {
+	dir := t.TempDir()
+	reader, q := newTestReader(t, options{spoolDir: dir})
+	ctx := context.Background()
+
+	path := filepath.Join(dir, "cowrie.jsonl")
+	session1 := `{"eventid":"cowrie.session.connect","session":"recycled-1","timestamp":"2026-12-26T18:00:00Z","src_ip":"192.0.2.40","dst_port":22,"protocol":"ssh"}` + "\n" +
+		`{"eventid":"cowrie.session.closed","session":"recycled-1","timestamp":"2026-12-26T18:00:02Z"}` + "\n"
+	session2 := `{"eventid":"cowrie.session.connect","session":"recycled-2","timestamp":"2026-12-26T18:01:00Z","src_ip":"192.0.2.41","dst_port":22,"protocol":"ssh"}` + "\n" +
+		`{"eventid":"cowrie.session.closed","session":"recycled-2","timestamp":"2026-12-26T18:01:05Z"}` + "\n"
+
+	if err := os.WriteFile(path, []byte(session1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := reader.scan(ctx); err != nil || q.Len() != 1 {
+		t.Fatalf("first scan: jobs=%d want 1, err=%v", q.Len(), err)
+	}
+
+	// Overwrite the same path in place (preserving its exact inode) with new content of the same length.
+	if err := os.WriteFile(path, []byte(session2), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := reader.scan(ctx); err != nil || q.Len() != 2 {
+		t.Fatalf("scan after same-inode replacement: jobs=%d want 2, err=%v", q.Len(), err)
+	}
+}
+
 func newTestReader(t *testing.T, opts options) (*spoolReader, *pipeline.MemoryJobQueue) {
 	t.Helper()
 	q := pipeline.NewMemoryJobQueue(8)
@@ -396,6 +423,6 @@ func newTestReader(t *testing.T, opts options) (*spoolReader, *pipeline.MemoryJo
 	return &spoolReader{
 		opts: opts, sessionizer: sz, metrics: observability.NewRegistry(),
 		logger: slog.New(slog.NewTextHandler(io.Discard, nil)), seen: make(map[string]struct{}),
-		jsonlOffsets: make(map[fileID]int64),
+		jsonlOffsets: make(map[fileID]jsonlState),
 	}, q
 }
