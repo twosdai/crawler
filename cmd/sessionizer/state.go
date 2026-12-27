@@ -12,8 +12,12 @@ import (
 	"github.com/twosdai/crawler/internal/pipeline"
 )
 
+// stateVersion tells a checkpoint apart from any other JSON object, such as a Cowrie record.
+const stateVersion = 1
+
 // cowrieState is the on-disk checkpoint of direct Cowrie follow mode.
 type cowrieState struct {
+	Version     int                       `json:"crawler_sessionizer_state"`
 	Dev         uint64                    `json:"dev"`
 	Ino         uint64                    `json:"ino"`
 	Offset      int64                     `json:"offset"`
@@ -42,6 +46,9 @@ func (s *spoolReader) restoreState() error {
 	var state cowrieState
 	if err := json.Unmarshal(data, &state); err != nil {
 		return fmt.Errorf("decode sessionizer state %q: %w", s.statePath(), err)
+	}
+	if state.Version != stateVersion {
+		return fmt.Errorf("%q is not a sessionizer state file; refusing to overwrite it", s.statePath())
 	}
 
 	candidates := []string{s.opts.cowrie}
@@ -106,6 +113,7 @@ func (s *spoolReader) saveState() error {
 		return fmt.Errorf("fingerprint Cowrie log: %w", err)
 	}
 	data, err := json.Marshal(cowrieState{
+		Version:     stateVersion,
 		Dev:         id.dev,
 		Ino:         id.ino,
 		Offset:      s.cowrieOffset,

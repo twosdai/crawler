@@ -525,3 +525,19 @@ func TestFollowResumesAfterRestart(t *testing.T) {
 		}
 	})
 }
+
+func TestFollowDoesNotOverwriteNonStateFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "cowrie.json")
+	record := `{"eventid":"cowrie.session.closed","session":"a","timestamp":"2026-01-01T00:00:00Z"}` + "\n"
+	if err := os.WriteFile(path, []byte(record), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reader, q := newTestReader(t, options{cowrie: path, stateFile: path})
+	defer func() { _ = reader.Close() }()
+	if err := reader.scan(context.Background()); err == nil || q.Len() != 0 {
+		t.Fatalf("err = %v, jobs = %d", err, q.Len())
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != record {
+		t.Fatalf("log was modified: %q, %v", data, err)
+	}
+}
