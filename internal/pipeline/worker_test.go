@@ -204,6 +204,20 @@ func TestOpenAICompatibleProvider(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewOpenAICompatibleProvider: %v", err)
 	}
+	otherEndpoint, err := NewOpenAICompatibleProvider(OpenAICompatibleConfig{
+		Endpoint: "https://other.example.invalid/v1?token=secret",
+		APIKey:   "test-key",
+		Model:    "gpt-test",
+	})
+	if err != nil {
+		t.Fatalf("NewOpenAICompatibleProvider other: %v", err)
+	}
+	if provider.ModelVersion() == otherEndpoint.ModelVersion() {
+		t.Fatalf("expected different ModelVersion across endpoints, both got %q", provider.ModelVersion())
+	}
+	if strings.Contains(otherEndpoint.ModelVersion(), "secret") {
+		t.Fatalf("ModelVersion must not include URL query secrets: %q", otherEndpoint.ModelVersion())
+	}
 
 	res, err := provider.AnalyzeAttack(context.Background(), AIAnalysisRequest{
 		Timeline: ReplayTimeline{

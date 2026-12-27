@@ -290,9 +290,14 @@ func isLoopbackHost(host string) bool {
 	return err == nil && addr.IsLoopback()
 }
 
-// ModelVersion returns the configured LLM model name.
+// ModelVersion returns a cache-safe version key combining the sanitized endpoint and configured model name.
 func (p *OpenAICompatibleProvider) ModelVersion() string {
-	return p.model
+	u, err := url.Parse(p.endpoint)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return p.model
+	}
+	base := strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host) + strings.TrimRight(u.Path, "/")
+	return base + "|" + p.model
 }
 
 // AnalyzeAttack sends the structured timeline, payloads, and IOCs to the LLM and validates its JSON response.
