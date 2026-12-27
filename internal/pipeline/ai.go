@@ -26,11 +26,24 @@ type MITRETechnique struct {
 	Evidence      string `json:"evidence,omitempty"`
 }
 
-// SuggestedRule holds a candidate YARA or Sigma detection rule generated from an attack.
+// SuggestedRule holds a candidate detection rule or a plain-text suggestion.
 type SuggestedRule struct {
-	Format string `json:"format"` // "yara" or "sigma"
+	Format string `json:"format"` // "yara", "sigma", or "note"
 	Name   string `json:"name"`
 	Rule   string `json:"rule"`
+}
+
+func (r *SuggestedRule) UnmarshalJSON(data []byte) error {
+	if bytes.HasPrefix(bytes.TrimSpace(data), []byte{'"'}) {
+		var note string
+		if err := json.Unmarshal(data, &note); err != nil {
+			return err
+		}
+		*r = SuggestedRule{Format: "note", Rule: note}
+		return nil
+	}
+	type structuredRule SuggestedRule
+	return json.Unmarshal(data, (*structuredRule)(r))
 }
 
 // AIAnalysisRequest is the structured input sent to an AIProvider.

@@ -12,6 +12,38 @@ import (
 	"unicode/utf8"
 )
 
+func TestSuggestedRuleUnmarshalJSON(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		input   string
+		want    []SuggestedRule
+		wantErr bool
+	}{
+		{
+			name:  "object and string",
+			input: `{"suggested_rules":[{"format":"sigma","name":"test","rule":"structured rule"}, "plain-text suggestion"]}`,
+			want: []SuggestedRule{
+				{Format: "sigma", Name: "test", Rule: "structured rule"},
+				{Format: "note", Rule: "plain-text suggestion"},
+			},
+		},
+		{name: "empty list", input: `{"suggested_rules":[]}`},
+		{name: "empty string", input: `{"suggested_rules":[""]}`, want: []SuggestedRule{{Format: "note"}}},
+		{name: "invalid entry", input: `{"suggested_rules":[42]}`, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var result AIAnalysisResult
+			err := json.Unmarshal([]byte(tc.input), &result)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("json.Unmarshal error = %v, want error: %t", err, tc.wantErr)
+			}
+			if err == nil && !slices.Equal(result.SuggestedRules, tc.want) {
+				t.Errorf("suggested rules = %+v, want %+v", result.SuggestedRules, tc.want)
+			}
+		})
+	}
+}
+
 func TestOpenAICompatibleProviderPromptLimits(t *testing.T) {
 	const promptLimit, excerptLimit = 3072, 1024
 	code := strings.Repeat("界", 5000)
