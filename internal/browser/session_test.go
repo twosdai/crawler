@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/twosdai/crawler/internal/storage"
 )
@@ -145,5 +146,19 @@ func TestSessionFilePagination(t *testing.T) {
 	body = h.do("GET", "/session/sess-1?page=2", nil).Body.String()
 	if !strings.Contains(body, last) || !strings.Contains(body, "/session/sess-1?page=1") || strings.Contains(body, "Next") {
 		t.Fatalf("page 2: %s", body)
+	}
+}
+
+func TestLongPrecedingLineKeepsSelection(t *testing.T) {
+	code := "void f()\n" + strings.Repeat("<é", 8000) + "\nbefore();\nneedle();\nafter();\n"
+	got := around(code, "4")
+	if len(got) > 2<<10 || !utf8.ValidString(got) || !strings.HasSuffix(got, "before();\nneedle();\nafter();\n") {
+		t.Fatalf("around kept %d bytes", len(got))
+	}
+	function := storage.Function{Name: "f", Code: code}
+	payload := &storage.PayloadDetail{Payload: storage.Payload{SHA256: sha}}
+	input, _, err := buildAskInput("q", payload, []storage.Function{function}, &function, selection{Lines: "4", Code: "x"})
+	if err != nil || !strings.Contains(string(input), "needle") {
+		t.Fatalf("input lost the selection's context: %v", err)
 	}
 }

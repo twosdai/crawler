@@ -99,17 +99,28 @@ func buildAskInput(question string, p *storage.PayloadDetail, functions []storag
 	}
 }
 
-// around drops the lines far above the selection from oversized code, so that
+// around drops all but the nearest code before the selection, so that
 // truncating to the context limit keeps the highlighted part.
 func around(code, lines string) string {
-	const before = 20
+	const leading = 1 << 10
 	start, _, _ := strings.Cut(lines, "-")
 	first, err := strconv.Atoi(start)
-	all := strings.Split(code, "\n")
-	if err != nil || len(code) <= maxContextBytes/2 || first <= before+1 || first > len(all) {
+	all := strings.SplitAfter(code, "\n")
+	if encoded, _ := json.Marshal(code); err != nil || len(encoded) <= maxContextBytes/2 || first < 1 || first > len(all) {
 		return code
 	}
-	return all[0] + "\n...\n" + strings.Join(all[first-1-before:], "\n")
+	at := len(strings.Join(all[:first-1], ""))
+	if at <= leading {
+		return code
+	}
+	cut := at - leading
+	for !utf8.RuneStart(code[cut]) {
+		cut++
+	}
+	if next := strings.IndexByte(code[cut:at-1], '\n'); next >= 0 {
+		cut += next + 1
+	}
+	return truncate(strings.TrimSuffix(all[0], "\n"), 200) + "\n...\n" + code[cut:]
 }
 
 func rank(name string) int {
