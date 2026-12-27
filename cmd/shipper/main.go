@@ -89,6 +89,9 @@ func loadEncryptionKey(keyFile string) ([]byte, error) {
 			return nil, fmt.Errorf("read key file: %w", err)
 		}
 		rawHex = strings.TrimSpace(string(data))
+		if rawHex == "" {
+			return nil, fmt.Errorf("key file %q is empty", keyFile)
+		}
 	case strings.TrimSpace(os.Getenv("CRAWLER_SHIPPER_KEY_HEX")) != "":
 		rawHex = strings.TrimSpace(os.Getenv("CRAWLER_SHIPPER_KEY_HEX"))
 	default:
