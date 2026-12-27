@@ -98,6 +98,10 @@ func (m *MemoryStore) SaveAttackReport(ctx context.Context, report AttackReport)
 			m.data.Payloads = append(m.data.Payloads, clonePayload(payload))
 			continue
 		}
+		if payload.isHashOnly() {
+			payload = m.data.Payloads[index]
+			payload.Attacks = []Attack{a}
+		}
 		for _, other := range m.data.Payloads[index].Attacks {
 			if other.ID != a.ID {
 				payload.Attacks = append(payload.Attacks, other)

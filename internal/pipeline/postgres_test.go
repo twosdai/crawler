@@ -73,6 +73,7 @@ func TestPostgresPipeline(t *testing.T) {
 	}
 	orchestrator.Artifacts = DirArtifactLoader{Dir: filepath.Join("testdata", "artifacts")}
 	store := storage.NewPostgresStore(workerDB)
+	missingSHA := strings.Repeat("c", 64)
 	var hash [sha256.Size]byte
 	for i, queued := range jobs {
 		job, err := workerQueue.Dequeue(ctx)
@@ -85,6 +86,9 @@ func TestPostgresPipeline(t *testing.T) {
 		}
 		if i == 0 {
 			hash = SessionDedupKey(report.Timeline.Commands, job.PayloadSHAs)
+		} else {
+			job.PayloadSHAs = append(job.PayloadSHAs, missingSHA)
+			report.Payloads = nil
 		}
 		record, err := ToAttackReport(report, job, "local")
 		if err != nil {
@@ -109,6 +113,9 @@ func TestPostgresPipeline(t *testing.T) {
 			t.Fatalf("transaction did not preserve timeline: %d, %v", len(saved), err)
 		}
 	}
+	if p, err := store.GetPayload(ctx, jobs[0].PayloadSHAs[0]); err != nil || p.SizeBytes == 0 || len(p.Attacks) != 2 {
+		t.Fatalf("existing payload metadata: %+v, %v", p, err)
+	}
 	if ai.Calls() != 1 {
 		t.Fatalf("wanted one AI invocation; got %d", ai.Calls())
 	}
@@ -131,6 +138,7 @@ func TestPostgresPipeline(t *testing.T) {
 		{"/v1/attacks/sess-wave-01/timeline", "session_closed"},
 		{"/v1/attacks/sess-wave-01/analysis", payloadSHA},
 		{"/v1/payloads/" + payloadSHA, "sess-wave-02"},
+		{"/v1/payloads/" + missingSHA, "sess-wave-02"},
 		{"/v1/trends?from=2026-12-26T17:00:00Z&to=2026-12-26T19:00:00Z", "ssh"},
 	} {
 		response := httptest.NewRecorder()

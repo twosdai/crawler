@@ -86,8 +86,9 @@ func (s *PostgresStore) SaveAttackReport(ctx context.Context, report AttackRepor
 			INSERT INTO payloads (sha256, size_bytes, file_type, decompiled_summary, yara_hits, raw_object_key)
 			VALUES ($1, $2, $3, $4, $5, $6)
 			ON CONFLICT (sha256) DO UPDATE SET size_bytes = EXCLUDED.size_bytes, file_type = EXCLUDED.file_type,
-			decompiled_summary = EXCLUDED.decompiled_summary, yara_hits = EXCLUDED.yara_hits, raw_object_key = EXCLUDED.raw_object_key`,
-			p.SHA256, p.SizeBytes, p.FileType, p.DecompiledSummary, textArray(p.YARAHits), p.RawObjectKey); err != nil {
+			decompiled_summary = EXCLUDED.decompiled_summary, yara_hits = EXCLUDED.yara_hits, raw_object_key = EXCLUDED.raw_object_key
+			WHERE NOT $7`,
+			p.SHA256, p.SizeBytes, p.FileType, p.DecompiledSummary, textArray(p.YARAHits), p.RawObjectKey, p.isHashOnly()); err != nil {
 			return fmt.Errorf("save payload: %w", err)
 		}
 		if _, err := tx.ExecContext(ctx, `
@@ -97,6 +98,10 @@ func (s *PostgresStore) SaveAttackReport(ctx context.Context, report AttackRepor
 		}
 	}
 	return tx.Commit()
+}
+
+func (p PayloadDetail) isHashOnly() bool {
+	return p.FileType == "unknown" && p.SizeBytes == 0 && p.DecompiledSummary == "" && len(p.YARAHits) == 0 && p.RawObjectKey == ""
 }
 
 func writeAnalysis(ctx context.Context, tx *sql.Tx, id string, a *AttackAnalysis) error {

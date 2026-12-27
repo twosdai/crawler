@@ -1,6 +1,8 @@
 package pipeline
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -82,10 +84,24 @@ func ToAttackReport(report PipelineReport, job AnalysisJob, region string) (stor
 		result.Attack.MITRETechniques = a.MITRETechniques
 		result.Analysis = a
 	}
+	seen := make(map[string]struct{}, len(report.Payloads)+len(job.PayloadSHAs))
 	for _, payload := range report.Payloads {
+		seen[payload.SHA256] = struct{}{}
 		result.Payloads = append(result.Payloads, storage.PayloadDetail{
 			Payload:           storage.Payload{SHA256: payload.SHA256, SizeBytes: payload.SizeBytes, FileType: string(payload.Format)},
 			DecompiledSummary: databaseText(payload.DecompiledCode), YARAHits: payload.RuleMatches,
+		})
+	}
+	for _, hash := range job.PayloadSHAs {
+		if _, ok := seen[hash]; ok || len(hash) != sha256.Size*2 || hash != strings.ToLower(hash) {
+			continue
+		}
+		if _, err := hex.DecodeString(hash); err != nil {
+			continue
+		}
+		seen[hash] = struct{}{}
+		result.Payloads = append(result.Payloads, storage.PayloadDetail{
+			Payload: storage.Payload{SHA256: hash, FileType: string(FormatUnknown)},
 		})
 	}
 	return result, nil

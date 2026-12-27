@@ -1,8 +1,12 @@
 package pipeline
 
 import (
+	"context"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/twosdai/crawler/internal/storage"
 )
 
 func TestToAttackReport(t *testing.T) {
@@ -36,5 +40,38 @@ func TestToAttackReport(t *testing.T) {
 	timeline.DstPort = 0
 	if _, err := ToAttackReport(PipelineReport{Timeline: timeline}, job, ""); err == nil {
 		t.Fatal("accepted missing destination port")
+	}
+}
+
+func TestToAttackReportLinksMissingPayload(t *testing.T) {
+	known := strings.Repeat("a", 64)
+	missing := strings.Repeat("b", 64)
+	timeline := ReplayTimeline{StartTime: time.Now(), SrcIP: "192.0.2.1", DstPort: 22, Protocol: "ssh"}
+	original, err := ToAttackReport(PipelineReport{
+		Timeline: timeline, Payloads: []StaticAnalysisResult{{SHA256: known, Format: FormatBash, SizeBytes: 10}},
+	}, AnalysisJob{SessionID: "original"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := ToAttackReport(PipelineReport{Timeline: timeline}, AnalysisJob{
+		SessionID: "second", PayloadSHAs: []string{known, missing, missing, "abc", strings.Repeat("X", 64), strings.ToUpper(missing)},
+	}, "")
+	if err != nil || len(second.Payloads) != 2 || second.Payloads[0].SHA256 != known ||
+		second.Payloads[1].SHA256 != missing || second.Payloads[1].FileType != "unknown" {
+		t.Fatalf("hash-only payloads: %+v, %v", second.Payloads, err)
+	}
+	ctx := context.Background()
+	store := storage.NewMemoryStore(storage.MemoryData{})
+	for _, report := range []storage.AttackReport{original, second} {
+		if err := store.SaveAttackReport(ctx, report); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if p, err := store.GetPayload(ctx, missing); err != nil || p.FileType != "unknown" ||
+		len(p.Attacks) != 1 || p.Attacks[0].ID != "second" {
+		t.Fatalf("missing artifact link: %+v, %v", p, err)
+	}
+	if p, err := store.GetPayload(ctx, known); err != nil || p.FileType != "bash" || p.SizeBytes != 10 || len(p.Attacks) != 2 {
+		t.Fatalf("existing artifact metadata: %+v, %v", p, err)
 	}
 }
