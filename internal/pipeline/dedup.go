@@ -63,68 +63,111 @@ func SessionDedupKey(commands []string, payloadSHAs []string) [sha256.Size]byte 
 	return CommandSequenceHash(tokens)
 }
 
-// CachedSessionAnalysis holds a previously computed AI analysis keyed by command-sequence hash.
+// AnalysisVersion identifies the AI model and static/sandbox analyzer versions
+// that produced a cached analysis entry.
+type AnalysisVersion struct {
+	ModelVersion   string `json:"model_version,omitempty"`
+	SandboxVersion string `json:"sandbox_version,omitempty"`
+}
+
+func (v AnalysisVersion) normalized() AnalysisVersion {
+	return AnalysisVersion{
+		ModelVersion:   normalizeVersion(v.ModelVersion),
+		SandboxVersion: normalizeVersion(v.SandboxVersion),
+	}
+}
+
+func normalizeVersion(v string) string {
+	return strings.TrimSpace(v)
+}
+
+// CachedSessionAnalysis holds a previously computed AI analysis keyed by command-sequence hash and version.
 type CachedSessionAnalysis struct {
 	CommandHashHex     string          `json:"command_hash_hex"`
 	CanonicalSessionID string          `json:"canonical_session_id"`
 	LinkedSessions     []string        `json:"linked_sessions"`
 	PayloadSHAs        []string        `json:"payload_shas,omitempty"`
+	ModelVersion       string          `json:"model_version,omitempty"`
+	SandboxVersion     string          `json:"sandbox_version,omitempty"`
 	AnalysisJSON       json.RawMessage `json:"analysis_json"`
 }
 
-// CachedPayloadAnalysis holds a previously computed static/decompilation analysis keyed by payload SHA-256.
+// CachedPayloadAnalysis holds a previously computed static/decompilation analysis keyed by payload SHA-256 and sandbox version.
 type CachedPayloadAnalysis struct {
 	SHA256         string          `json:"sha256"`
+	SandboxVersion string          `json:"sandbox_version,omitempty"`
 	SeenInSessions []string        `json:"seen_in_sessions"`
 	AnalysisJSON   json.RawMessage `json:"analysis_json"`
 }
 
-// DedupStore indexes command-sequence hashes and payload SHA-256s so repeat botnet waves reuse prior analyses.
+// DedupStore indexes command-sequence hashes and payload SHA-256s so repeat botnet waves reuse prior analyses
+// only when the producing model and sandbox versions match.
 type DedupStore interface {
 	Deduplicator
-	LookupSession(ctx context.Context, sequenceHash [sha256.Size]byte) (*CachedSessionAnalysis, bool, error)
+	LookupSession(ctx context.Context, sequenceHash [sha256.Size]byte, version AnalysisVersion) (*CachedSessionAnalysis, bool, error)
 	StoreSession(ctx context.Context, sequenceHash [sha256.Size]byte, entry CachedSessionAnalysis) error
-	LinkSession(ctx context.Context, sequenceHash [sha256.Size]byte, sessionID string) error
+	LinkSession(ctx context.Context, sequenceHash [sha256.Size]byte, version AnalysisVersion, sessionID string) error
 
-	LookupPayload(ctx context.Context, sha256Hex string) (*CachedPayloadAnalysis, bool, error)
+	LookupPayload(ctx context.Context, sha256Hex, sandboxVersion string) (*CachedPayloadAnalysis, bool, error)
 	StorePayload(ctx context.Context, entry CachedPayloadAnalysis) error
-	LinkPayloadSession(ctx context.Context, sha256Hex, sessionID string) error
+	LinkPayloadSession(ctx context.Context, sha256Hex, sandboxVersion, sessionID string) error
+}
+
+type sessionCacheKey struct {
+	hash           [sha256.Size]byte
+	modelVersion   string
+	sandboxVersion string
+}
+
+type payloadCacheKey struct {
+	sha256         string
+	sandboxVersion string
 }
 
 // MemoryDedupStore is a thread-safe in-memory DedupStore for local runs and unit tests.
 type MemoryDedupStore struct {
 	mu       sync.RWMutex
-	sessions map[[sha256.Size]byte]*CachedSessionAnalysis
-	payloads map[string]*CachedPayloadAnalysis
+	sessions map[sessionCacheKey]*CachedSessionAnalysis
+	payloads map[payloadCacheKey]*CachedPayloadAnalysis
 }
 
 // NewMemoryDedupStore creates an empty MemoryDedupStore.
 func NewMemoryDedupStore() *MemoryDedupStore {
 	return &MemoryDedupStore{
-		sessions: make(map[[sha256.Size]byte]*CachedSessionAnalysis),
-		payloads: make(map[string]*CachedPayloadAnalysis),
+		sessions: make(map[sessionCacheKey]*CachedSessionAnalysis),
+		payloads: make(map[payloadCacheKey]*CachedPayloadAnalysis),
 	}
 }
 
-// IsDuplicate implements Deduplicator for command-sequence hashes.
+// IsDuplicate implements Deduplicator for command-sequence hashes (across any stored version).
 func (m *MemoryDedupStore) IsDuplicate(ctx context.Context, sequenceHash [sha256.Size]byte) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	_, ok := m.sessions[sequenceHash]
-	return ok, nil
+	for k := range m.sessions {
+		if k.hash == sequenceHash {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
-// LookupSession retrieves a cached session analysis by command-sequence hash.
-func (m *MemoryDedupStore) LookupSession(ctx context.Context, sequenceHash [sha256.Size]byte) (*CachedSessionAnalysis, bool, error) {
+// LookupSession retrieves a cached session analysis by command-sequence hash and analysis version.
+func (m *MemoryDedupStore) LookupSession(ctx context.Context, sequenceHash [sha256.Size]byte, version AnalysisVersion) (*CachedSessionAnalysis, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, false, err
 	}
+	v := version.normalized()
+	key := sessionCacheKey{
+		hash:           sequenceHash,
+		modelVersion:   v.ModelVersion,
+		sandboxVersion: v.SandboxVersion,
+	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	entry, ok := m.sessions[sequenceHash]
+	entry, ok := m.sessions[key]
 	if !ok {
 		return nil, false, nil
 	}
@@ -132,7 +175,7 @@ func (m *MemoryDedupStore) LookupSession(ctx context.Context, sequenceHash [sha2
 	return &cp, true, nil
 }
 
-// StoreSession saves a new canonical session analysis.
+// StoreSession saves a new canonical session analysis scoped to its model and sandbox versions.
 func (m *MemoryDedupStore) StoreSession(ctx context.Context, sequenceHash [sha256.Size]byte, entry CachedSessionAnalysis) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -140,21 +183,34 @@ func (m *MemoryDedupStore) StoreSession(ctx context.Context, sequenceHash [sha25
 	if entry.CommandHashHex == "" {
 		entry.CommandHashHex = hex.EncodeToString(sequenceHash[:])
 	}
+	entry.ModelVersion = normalizeVersion(entry.ModelVersion)
+	entry.SandboxVersion = normalizeVersion(entry.SandboxVersion)
+	key := sessionCacheKey{
+		hash:           sequenceHash,
+		modelVersion:   entry.ModelVersion,
+		sandboxVersion: entry.SandboxVersion,
+	}
 	cp := cloneSessionCache(&entry)
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.sessions[sequenceHash] = &cp
+	m.sessions[key] = &cp
 	return nil
 }
 
-// LinkSession records that another session matched an existing command-sequence hash.
-func (m *MemoryDedupStore) LinkSession(ctx context.Context, sequenceHash [sha256.Size]byte, sessionID string) error {
+// LinkSession records that another session matched an existing command-sequence hash and version.
+func (m *MemoryDedupStore) LinkSession(ctx context.Context, sequenceHash [sha256.Size]byte, version AnalysisVersion, sessionID string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	v := version.normalized()
+	key := sessionCacheKey{
+		hash:           sequenceHash,
+		modelVersion:   v.ModelVersion,
+		sandboxVersion: v.SandboxVersion,
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	entry, ok := m.sessions[sequenceHash]
+	entry, ok := m.sessions[key]
 	if !ok {
 		return nil
 	}
@@ -164,12 +220,15 @@ func (m *MemoryDedupStore) LinkSession(ctx context.Context, sequenceHash [sha256
 	return nil
 }
 
-// LookupPayload retrieves a cached payload analysis by SHA-256 hex digest.
-func (m *MemoryDedupStore) LookupPayload(ctx context.Context, sha256Hex string) (*CachedPayloadAnalysis, bool, error) {
+// LookupPayload retrieves a cached payload analysis by SHA-256 hex digest and sandbox version.
+func (m *MemoryDedupStore) LookupPayload(ctx context.Context, sha256Hex, sandboxVersion string) (*CachedPayloadAnalysis, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, false, err
 	}
-	key := strings.ToLower(strings.TrimSpace(sha256Hex))
+	key := payloadCacheKey{
+		sha256:         strings.ToLower(strings.TrimSpace(sha256Hex)),
+		sandboxVersion: normalizeVersion(sandboxVersion),
+	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	entry, ok := m.payloads[key]
@@ -180,25 +239,33 @@ func (m *MemoryDedupStore) LookupPayload(ctx context.Context, sha256Hex string) 
 	return &cp, true, nil
 }
 
-// StorePayload saves a static/decompilation payload analysis keyed by SHA-256.
+// StorePayload saves a static/decompilation payload analysis keyed by SHA-256 and sandbox version.
 func (m *MemoryDedupStore) StorePayload(ctx context.Context, entry CachedPayloadAnalysis) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	entry.SHA256 = strings.ToLower(strings.TrimSpace(entry.SHA256))
+	entry.SandboxVersion = normalizeVersion(entry.SandboxVersion)
+	key := payloadCacheKey{
+		sha256:         entry.SHA256,
+		sandboxVersion: entry.SandboxVersion,
+	}
 	cp := clonePayloadCache(&entry)
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.payloads[entry.SHA256] = &cp
+	m.payloads[key] = &cp
 	return nil
 }
 
-// LinkPayloadSession records that a payload SHA-256 was observed in sessionID.
-func (m *MemoryDedupStore) LinkPayloadSession(ctx context.Context, sha256Hex, sessionID string) error {
+// LinkPayloadSession records that a payload SHA-256 was observed in sessionID for the given sandbox version.
+func (m *MemoryDedupStore) LinkPayloadSession(ctx context.Context, sha256Hex, sandboxVersion, sessionID string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	key := strings.ToLower(strings.TrimSpace(sha256Hex))
+	key := payloadCacheKey{
+		sha256:         strings.ToLower(strings.TrimSpace(sha256Hex)),
+		sandboxVersion: normalizeVersion(sandboxVersion),
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	entry, ok := m.payloads[key]

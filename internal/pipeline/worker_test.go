@@ -103,6 +103,56 @@ func TestOrchestratorEndToEndWithFixturesAndDedup(t *testing.T) {
 	if mockAI.Calls() != 2 {
 		t.Errorf("expected 2 AI invocations after changed payload, got %d", mockAI.Calls())
 	}
+
+	// Fourth session: same commands & payload, upgraded AI model -> payload cache hits, session AI misses.
+	mockAI.Model = "mock-deterministic-v2"
+	r4, err := orch.ProcessJob(ctx, jobs[1])
+	if err != nil {
+		t.Fatalf("ProcessJob(model upgrade): %v", err)
+	}
+	if r4.Deduplicated {
+		t.Error("session must not reuse cached AI analysis after model version change")
+	}
+	if r4.AIAnalysis == nil || r4.AIAnalysis.Model != "mock-deterministic-v2" {
+		t.Fatalf("expected upgraded model response, got %+v", r4.AIAnalysis)
+	}
+	if mockAI.Calls() != 3 {
+		t.Errorf("expected 3 AI invocations after model upgrade, got %d", mockAI.Calls())
+	}
+	if orch.Stats.PayloadCacheHits.Load() != 3 {
+		t.Errorf("expected payload cache hit across model-only upgrade, got %d", orch.Stats.PayloadCacheHits.Load())
+	}
+
+	// Fifth session: upgraded sandbox version -> both payload and session caches miss.
+	orch.Static.Version = "ghidra-11.2"
+	r5, err := orch.ProcessJob(ctx, jobs[1])
+	if err != nil {
+		t.Fatalf("ProcessJob(sandbox upgrade): %v", err)
+	}
+	if r5.Deduplicated {
+		t.Error("session must not reuse cached AI analysis after sandbox version change")
+	}
+	if mockAI.Calls() != 4 {
+		t.Errorf("expected 4 AI invocations after sandbox upgrade, got %d", mockAI.Calls())
+	}
+	if orch.Stats.PayloadsAnalyzed.Load() != 2 {
+		t.Errorf("expected payload to be re-analyzed after sandbox upgrade, got %d", orch.Stats.PayloadsAnalyzed.Load())
+	}
+
+	// Sixth session: repeat under the new model + sandbox versions -> both caches hit again.
+	r6, err := orch.ProcessJob(ctx, jobs[1])
+	if err != nil {
+		t.Fatalf("ProcessJob(repeat upgraded): %v", err)
+	}
+	if !r6.Deduplicated {
+		t.Error("repeat session under matching model+sandbox version should deduplicate")
+	}
+	if mockAI.Calls() != 4 {
+		t.Errorf("expected 4 AI invocations after repeat under upgraded version, got %d", mockAI.Calls())
+	}
+	if orch.Stats.PayloadCacheHits.Load() != 4 {
+		t.Errorf("expected 4 payload cache hits, got %d", orch.Stats.PayloadCacheHits.Load())
+	}
 }
 
 func TestOpenAICompatibleProvider(t *testing.T) {
@@ -153,6 +203,20 @@ func TestOpenAICompatibleProvider(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("NewOpenAICompatibleProvider: %v", err)
+	}
+	otherEndpoint, err := NewOpenAICompatibleProvider(OpenAICompatibleConfig{
+		Endpoint: "https://other.example.invalid/v1?token=secret",
+		APIKey:   "test-key",
+		Model:    "gpt-test",
+	})
+	if err != nil {
+		t.Fatalf("NewOpenAICompatibleProvider other: %v", err)
+	}
+	if provider.ModelVersion() == otherEndpoint.ModelVersion() {
+		t.Fatalf("expected different ModelVersion across endpoints, both got %q", provider.ModelVersion())
+	}
+	if strings.Contains(otherEndpoint.ModelVersion(), "secret") {
+		t.Fatalf("ModelVersion must not include URL query secrets: %q", otherEndpoint.ModelVersion())
 	}
 
 	res, err := provider.AnalyzeAttack(context.Background(), AIAnalysisRequest{

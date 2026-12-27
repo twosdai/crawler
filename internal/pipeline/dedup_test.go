@@ -22,6 +22,9 @@ func TestNormalizedCommandSequenceHash(t *testing.T) {
 func TestMemoryDedupStoreSessionAndPayload(t *testing.T) {
 	ctx := context.Background()
 	store := NewMemoryDedupStore()
+	v1 := AnalysisVersion{ModelVersion: "model-v1", SandboxVersion: "sandbox-v1"}
+	v2Model := AnalysisVersion{ModelVersion: "model-v2", SandboxVersion: "sandbox-v1"}
+	v2Sandbox := AnalysisVersion{ModelVersion: "model-v1", SandboxVersion: "sandbox-v2"}
 
 	hash := NormalizedCommandSequenceHash([]string{"uname -a", "id"})
 	dup, err := store.IsDuplicate(ctx, hash)
@@ -32,6 +35,8 @@ func TestMemoryDedupStoreSessionAndPayload(t *testing.T) {
 	err = store.StoreSession(ctx, hash, CachedSessionAnalysis{
 		CanonicalSessionID: "sess-1",
 		LinkedSessions:     []string{"sess-1"},
+		ModelVersion:       v1.ModelVersion,
+		SandboxVersion:     v1.SandboxVersion,
 		AnalysisJSON:       json.RawMessage(`{"intent":"reconnaissance"}`),
 	})
 	if err != nil {
@@ -43,10 +48,17 @@ func TestMemoryDedupStoreSessionAndPayload(t *testing.T) {
 		t.Fatalf("IsDuplicate after store = (%v, %v), want (true, nil)", dup, err)
 	}
 
-	if err := store.LinkSession(ctx, hash, "sess-2"); err != nil {
+	if _, ok, err := store.LookupSession(ctx, hash, v2Model); err != nil || ok {
+		t.Fatalf("LookupSession with changed model = (%v, %v), want (false, nil)", ok, err)
+	}
+	if _, ok, err := store.LookupSession(ctx, hash, v2Sandbox); err != nil || ok {
+		t.Fatalf("LookupSession with changed sandbox = (%v, %v), want (false, nil)", ok, err)
+	}
+
+	if err := store.LinkSession(ctx, hash, v1, "sess-2"); err != nil {
 		t.Fatalf("LinkSession: %v", err)
 	}
-	got, ok, err := store.LookupSession(ctx, hash)
+	got, ok, err := store.LookupSession(ctx, hash, v1)
 	if err != nil || !ok {
 		t.Fatalf("LookupSession = (%v, %v, %v)", got, ok, err)
 	}
@@ -57,15 +69,19 @@ func TestMemoryDedupStoreSessionAndPayload(t *testing.T) {
 	sha := "abcdef123456"
 	if err := store.StorePayload(ctx, CachedPayloadAnalysis{
 		SHA256:         sha,
+		SandboxVersion: "sandbox-v1",
 		SeenInSessions: []string{"sess-1"},
 		AnalysisJSON:   json.RawMessage(`{"format":"bash"}`),
 	}); err != nil {
 		t.Fatalf("StorePayload: %v", err)
 	}
-	if err := store.LinkPayloadSession(ctx, "ABCDEF123456", "sess-2"); err != nil {
+	if _, ok, err := store.LookupPayload(ctx, sha, "sandbox-v2"); err != nil || ok {
+		t.Fatalf("LookupPayload with changed sandbox = (%v, %v), want (false, nil)", ok, err)
+	}
+	if err := store.LinkPayloadSession(ctx, "ABCDEF123456", "sandbox-v1", "sess-2"); err != nil {
 		t.Fatalf("LinkPayloadSession: %v", err)
 	}
-	p, ok, err := store.LookupPayload(ctx, sha)
+	p, ok, err := store.LookupPayload(ctx, sha, "sandbox-v1")
 	if err != nil || !ok {
 		t.Fatalf("LookupPayload = (%v, %v, %v)", p, ok, err)
 	}

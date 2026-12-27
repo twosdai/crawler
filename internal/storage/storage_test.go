@@ -122,8 +122,8 @@ func TestMigrationFiles(t *testing.T) {
 	if err != nil || len(migrations) == 0 || migrations[0].Name != "001_initial_schema.sql" {
 		t.Fatalf("unexpected migration list: %v, %v", len(migrations), err)
 	}
-	if len(migrations) < 2 || migrations[1].Name != "002_pipeline_state.sql" {
-		t.Fatal("missing pipeline state migration")
+	if len(migrations) < 3 || migrations[1].Name != "002_pipeline_state.sql" || migrations[2].Name != "003_pipeline_hardening.sql" {
+		t.Fatal("missing pipeline state or hardening migration")
 	}
 	for _, required := range []string{"create_hypertable('attacks', 'started_at')", "create_hypertable('attack_timeline_events', 'occurred_at')",
 		"CREATE TABLE attack_analyses", "CREATE TABLE payloads", "CREATE TABLE attack_payloads", "CREATE TABLE api_keys"} {

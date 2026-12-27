@@ -32,6 +32,7 @@ func (streamJobQueue) Dequeue(context.Context) (pipeline.AnalysisJob, error) {
 
 type options struct {
 	cowrie, artifacts, ttyDir, out, metricsAddr string
+	jobLease                                    time.Duration
 	sandbox, once                               bool
 }
 
@@ -42,6 +43,7 @@ func main() {
 	flag.StringVar(&opts.ttyDir, "tty-dir", "", "optional base directory containing Cowrie ttylog files")
 	flag.StringVar(&opts.out, "out", "", "optional file path to write JSON reports in -cowrie mode (defaults to stdout)")
 	flag.StringVar(&opts.metricsAddr, "metrics-addr", "", "optional HTTP address for /metrics and /healthz")
+	flag.DurationVar(&opts.jobLease, "job-lease", pipeline.DefaultJobLease, "lease duration before a crashed worker's processing job is reclaimed")
 	flag.BoolVar(&opts.sandbox, "sandbox", false, "enable air-gapped Docker sandbox for binary decompilation")
 	flag.BoolVar(&opts.once, "once", true, "drain the current PostgreSQL queue and exit instead of polling")
 	flag.Parse()
@@ -100,7 +102,9 @@ func run(ctx context.Context, opts options, databaseURL string, logger *slog.Log
 			return err
 		}
 		defer func() { _ = db.Close() }()
-		queue = pipeline.NewPostgresJobQueue(db)
+		queue = pipeline.NewPostgresJobQueueWithConfig(db, pipeline.PostgresJobQueueConfig{
+			LeaseTimeout: opts.jobLease,
+		})
 		dedup = pipeline.NewPostgresDedupStore(db)
 		writer = storage.NewPostgresStore(db)
 	}
@@ -172,6 +176,10 @@ func runFile(ctx context.Context, orch *pipeline.Orchestrator, writer storage.Wr
 }
 
 func process(ctx context.Context, orch *pipeline.Orchestrator, writer storage.Writer, job pipeline.AnalysisJob) (pipeline.PipelineReport, error) {
+	return processWithLeaseCheck(ctx, orch, writer, nil, job)
+}
+
+func processWithLeaseCheck(ctx context.Context, orch *pipeline.Orchestrator, writer storage.Writer, beforeSave func(context.Context) error, job pipeline.AnalysisJob) (pipeline.PipelineReport, error) {
 	report, err := orch.ProcessJob(ctx, job)
 	if err != nil || writer == nil {
 		return report, err
@@ -179,6 +187,11 @@ func process(ctx context.Context, orch *pipeline.Orchestrator, writer storage.Wr
 	record, err := pipeline.ToAttackReport(report, job, "")
 	if err != nil {
 		return report, err
+	}
+	if beforeSave != nil {
+		if err := beforeSave(ctx); err != nil {
+			return report, err
+		}
 	}
 	return report, writer.SaveAttackReport(ctx, record)
 }
@@ -190,6 +203,59 @@ type workerQueue interface {
 	Finish(context.Context, string, error) error
 	Requeue(context.Context, string) error
 }
+
+type leaseExtender interface {
+	ExtendLease(context.Context, string) error
+	LeaseDuration() time.Duration
+}
+
+func startLeaseHeartbeat(ctx context.Context, queue workerQueue, jobID string, logger *slog.Logger) (context.Context, func()) {
+	extender, ok := queue.(leaseExtender)
+	if !ok {
+		return ctx, func() {}
+	}
+	lease := extender.LeaseDuration()
+	if lease <= 0 {
+		return ctx, func() {}
+	}
+	interval := lease / 3
+	if interval < 10*time.Millisecond {
+		interval = 10 * time.Millisecond
+	}
+	jobCtx, cancelJob := context.WithCancelCause(ctx)
+	hbCtx, cancelHB := context.WithCancel(jobCtx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-hbCtx.Done():
+				return
+			case <-ticker.C:
+				extCtx, extCancel := context.WithTimeout(hbCtx, interval)
+				err := extender.ExtendLease(extCtx, jobID)
+				extCancel()
+				if err != nil && hbCtx.Err() == nil {
+					if errors.Is(err, pipeline.ErrJobLeaseLost) {
+						logger.Warn("job lease lost during processing; aborting job", "job_id", jobID, "error", err)
+						cancelJob(err)
+						return
+					}
+					logger.Warn("extend job lease failed", "job_id", jobID, "error", err)
+				}
+			}
+		}
+	}()
+	return jobCtx, func() {
+		cancelHB()
+		<-done
+		cancelJob(nil)
+	}
+}
+
+var errLeaseVerifyTransient = errors.New("verify job lease before save")
 
 func runQueue(ctx context.Context, orch *pipeline.Orchestrator, queue workerQueue, writer storage.Writer, once bool) error {
 	var failures int
@@ -214,7 +280,39 @@ func runQueue(ctx context.Context, orch *pipeline.Orchestrator, queue workerQueu
 			return err
 		}
 		orch.UpdateQueueDepth(ctx, queue)
-		_, jobErr := process(ctx, orch, writer, job)
+		jobCtx, stopHeartbeat := startLeaseHeartbeat(ctx, queue, job.JobID, orch.Logger)
+		var beforeSave func(context.Context) error
+		if extender, ok := queue.(leaseExtender); ok {
+			beforeSave = func(saveCtx context.Context) error {
+				if err := extender.ExtendLease(saveCtx, job.JobID); err != nil {
+					if errors.Is(err, pipeline.ErrJobLeaseLost) {
+						return err
+					}
+					return fmt.Errorf("%w: %w", errLeaseVerifyTransient, err)
+				}
+				return nil
+			}
+		}
+		_, jobErr := processWithLeaseCheck(jobCtx, orch, writer, beforeSave, job)
+		leaseLost := errors.Is(jobErr, pipeline.ErrJobLeaseLost) || errors.Is(context.Cause(jobCtx), pipeline.ErrJobLeaseLost)
+		stopHeartbeat()
+		if leaseLost {
+			orch.Logger.Warn("skipping finish for job whose lease was lost", "job_id", job.JobID)
+			continue
+		}
+		if errors.Is(jobErr, errLeaseVerifyTransient) {
+			finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			requeueErr := queue.Requeue(finishCtx, job.JobID)
+			cancel()
+			if requeueErr != nil && !errors.Is(requeueErr, pipeline.ErrJobLeaseLost) {
+				orch.Logger.Warn("requeue job after transient lease verification failure failed; lease expiry will reclaim it", "job_id", job.JobID, "error", requeueErr)
+			}
+			if once {
+				failures++
+			}
+			orch.Logger.Warn("transient lease check error before save; requeued job", "job_id", job.JobID, "error", jobErr)
+			continue
+		}
 		finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		if jobErr != nil && ctx.Err() != nil {
 			err = queue.Requeue(finishCtx, job.JobID)
@@ -228,6 +326,10 @@ func runQueue(ctx context.Context, orch *pipeline.Orchestrator, queue workerQueu
 		err = queue.Finish(finishCtx, job.JobID, jobErr)
 		cancel()
 		if err != nil {
+			if errors.Is(err, pipeline.ErrJobLeaseLost) {
+				orch.Logger.Warn("job lease lost before finish", "job_id", job.JobID, "error", err)
+				continue
+			}
 			return fmt.Errorf("finish job %s: %w", job.JobID, errors.Join(jobErr, err))
 		}
 		if jobErr != nil {
