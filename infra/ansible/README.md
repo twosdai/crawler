@@ -93,8 +93,8 @@ documentation-only public addresses; it is not a deployment inventory.
    private proxy. The API, sessionizer and worker need `DATABASE_URL` for
    the platform's WireGuard PostgreSQL address.
    Sensors forward Cowrie to Hive's existing private Logstash HTTP input.
-   Hive writes Cowrie events to `forwarded-cowrie/cowrie.jsonl` beneath
-   `crawler_tpot_root`; the sessionizer follows it with a persistent
+   Hive writes Cowrie events to `hive/forwarded-cowrie/cowrie.jsonl` beneath
+   `crawler_root`; the sessionizer follows it with a persistent
    checkpoint. Set `crawler_sessionizer_spool_dir` only to override that
    input. Include the forwarded file in the host's log retention policy.
    Set `crawler_worker_artifacts_dir` and `crawler_worker_tty_dir` for

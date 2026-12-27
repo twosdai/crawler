@@ -27,7 +27,7 @@ services:
     volumes:
       - ./pipelines.yml:/usr/share/logstash/config/pipelines.yml:ro
       - ./http_input_cowrie.conf:/etc/logstash/http_input_cowrie.conf:ro
-      - {{ crawler_tpot_root }}/forwarded-cowrie:/var/lib/crawler/forwarded-cowrie
+      - ./forwarded-cowrie:/var/lib/crawler/forwarded-cowrie
   kibana:
     image: {{ crawler_tpot_repo }}/kibana:{{ crawler_tpot_version }}
     platform: linux/{{ arch }}

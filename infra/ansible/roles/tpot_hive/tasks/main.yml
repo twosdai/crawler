@@ -30,7 +30,7 @@
 
 - name: Create the forwarded Cowrie log directory
   ansible.builtin.file:
-    path: "{{ crawler_tpot_root }}/forwarded-cowrie"
+    path: "{{ crawler_root }}/hive/forwarded-cowrie"
     state: directory
     owner: '2000'
     group: crawler-cowrie
@@ -78,6 +78,6 @@
     common_app_args: >-
       {{ ['-once=false', '-metrics-addr=' ~ wg_ip ~ ':9102']
          + (['-spool-dir=' ~ crawler_sessionizer_spool_dir] if crawler_sessionizer_spool_dir is defined
-            else ['-cowrie=' ~ crawler_tpot_root ~ '/forwarded-cowrie/cowrie.jsonl', '-state-file=cowrie.checkpoint']) }}
+            else ['-cowrie=' ~ crawler_root ~ '/hive/forwarded-cowrie/cowrie.jsonl', '-state-file=cowrie.checkpoint']) }}
     common_app_supplementary_groups: [crawler-cowrie]
-    common_app_read_only_paths: "{{ [crawler_sessionizer_spool_dir | default(crawler_tpot_root ~ '/forwarded-cowrie')] }}"
+    common_app_read_only_paths: "{{ [crawler_sessionizer_spool_dir | default(crawler_root ~ '/hive/forwarded-cowrie')] }}"
