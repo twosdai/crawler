@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -25,6 +26,7 @@ type fakeStore struct {
 	payloads  int
 	fileType  string
 	attacks   []storage.Attack
+	files     int
 }
 
 func (f fakeStore) ListPayloads(_ context.Context, limit, offset int) ([]storage.PayloadSummary, error) {
@@ -55,7 +57,14 @@ func (fakeStore) ListSessions(context.Context, int, int) ([]storage.SessionSumma
 	return []storage.SessionSummary{{ID: "sess-1", FileCount: 2}}, nil
 }
 
-func (fakeStore) SessionFiles(_ context.Context, id string, _ int) ([]storage.PayloadSummary, error) {
+func (f fakeStore) SessionFiles(_ context.Context, id string, limit, offset int) ([]storage.PayloadSummary, error) {
+	if f.files > 0 {
+		var files []storage.PayloadSummary
+		for i := offset; i < min(f.files, offset+limit); i++ {
+			files = append(files, storage.PayloadSummary{Payload: storage.Payload{SHA256: fmt.Sprintf("%064d", i)}})
+		}
+		return files, nil
+	}
 	other := strings.Repeat("c", 64)
 	if id == "sess-2" {
 		other = strings.Repeat("d", 64)

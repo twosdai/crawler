@@ -44,7 +44,7 @@ type Store interface {
 	GetPayload(context.Context, string) (*storage.PayloadDetail, error)
 	PayloadFunctions(context.Context, string) ([]storage.Function, error)
 	ListSessions(ctx context.Context, limit, offset int) ([]storage.SessionSummary, error)
-	SessionFiles(ctx context.Context, attackID string, limit int) ([]storage.PayloadSummary, error)
+	SessionFiles(ctx context.Context, attackID string, limit, offset int) ([]storage.PayloadSummary, error)
 	GetAttack(context.Context, string) (*storage.Attack, error)
 	GetAttackTimeline(context.Context, string) ([]storage.TimelineEvent, error)
 }
@@ -257,7 +257,8 @@ func (s *server) session(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	files, err := s.Store.SessionFiles(r.Context(), attack.ID, maxSessionFiles)
+	number := pageNumber(r)
+	files, err := s.Store.SessionFiles(r.Context(), attack.ID, maxSessionFiles+1, (number-1)*maxSessionFiles)
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -267,7 +268,11 @@ func (s *server) session(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	data := page{Title: "Session " + attack.ID, LoggedIn: true, Session: attack.ID, SessionFiles: files}
+	data := page{Title: "Session " + attack.ID, LoggedIn: true, Session: attack.ID, PrevPage: number - 1}
+	if len(files) > maxSessionFiles {
+		files, data.NextPage = files[:maxSessionFiles], number+1
+	}
+	data.SessionFiles = files
 	for _, event := range events {
 		if event.Kind == "file_download" || event.Kind == "file_upload" {
 			data.Transfers = append(data.Transfers, event)
@@ -288,7 +293,7 @@ func (s *server) loadSession(r *http.Request, data *page) error {
 		data.Session = wanted
 	}
 	var err error
-	data.SessionFiles, err = s.Store.SessionFiles(r.Context(), data.Session, maxSessionFiles)
+	data.SessionFiles, err = s.Store.SessionFiles(r.Context(), data.Session, maxSessionFiles, 0)
 	return err
 }
 

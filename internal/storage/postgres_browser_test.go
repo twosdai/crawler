@@ -67,9 +67,12 @@ func TestPostgresBrowserStorage(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	files, err := store.SessionFiles(ctx, session, 10)
+	files, err := store.SessionFiles(ctx, session, 10, 0)
 	if err != nil || len(files) != 1 || files[0].SHA256 != sha {
 		t.Fatalf("session files = %+v, %v", files, err)
+	}
+	if files, err = store.SessionFiles(ctx, session, 10, 1); err != nil || len(files) != 0 {
+		t.Fatalf("session files past the end = %+v, %v", files, err)
 	}
 	sessions, err := store.ListSessions(ctx, 1000, 0)
 	if err != nil || !slices.ContainsFunc(sessions, func(v SessionSummary) bool {

@@ -2,6 +2,7 @@ package browser
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -130,5 +131,19 @@ func TestQuoteMatchesSentSelection(t *testing.T) {
 	}
 	if !strings.Contains(body, "<blockquote><pre>"+strings.Repeat("&lt;", len(sent))+"</pre>") {
 		t.Fatal("quote differs from what the model received")
+	}
+}
+
+func TestSessionFilePagination(t *testing.T) {
+	h := newHarness(t, fakeStore{files: maxSessionFiles + 1}, nil)
+	h.signIn(t)
+	last := fmt.Sprintf("%064d", maxSessionFiles)
+	body := h.do("GET", "/session/sess-1", nil).Body.String()
+	if !strings.Contains(body, "/session/sess-1?page=2") || strings.Contains(body, last) || strings.Contains(body, "Prev") {
+		t.Fatalf("page 1: %s", body)
+	}
+	body = h.do("GET", "/session/sess-1?page=2", nil).Body.String()
+	if !strings.Contains(body, last) || !strings.Contains(body, "/session/sess-1?page=1") || strings.Contains(body, "Next") {
+		t.Fatalf("page 2: %s", body)
 	}
 }

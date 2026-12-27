@@ -75,10 +75,10 @@ func (s *PostgresStore) ListPayloads(ctx context.Context, limit, offset int) ([]
 }
 
 // SessionFiles returns the files captured in one attack session.
-func (s *PostgresStore) SessionFiles(ctx context.Context, attackID string, limit int) ([]PayloadSummary, error) {
+func (s *PostgresStore) SessionFiles(ctx context.Context, attackID string, limit, offset int) ([]PayloadSummary, error) {
 	return s.payloadSummaries(ctx, payloadSummaryQuery+`
 		JOIN attack_payloads sf ON sf.payload_sha256 = p.sha256 AND sf.attack_id = $1
-		ORDER BY p.file_type, p.sha256 LIMIT $2`, attackID, limit)
+		ORDER BY p.file_type, p.sha256 LIMIT $2 OFFSET $3`, attackID, limit, offset)
 }
 
 func (s *PostgresStore) payloadSummaries(ctx context.Context, query string, args ...any) ([]PayloadSummary, error) {
