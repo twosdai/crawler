@@ -1,7 +1,25 @@
-{% set destination_ips = namespace(entries=[]) %}
+{% set datacenters = {
+  'fsn1': ('DE', 'Germany', 50.4779, 12.3713),
+  'hel1': ('FI', 'Finland', 60.1699, 24.9384),
+  'ash': ('US', 'United States', 39.0438, -77.4874),
+  'hil': ('US', 'United States', 45.5229, -122.9898),
+  'sin': ('SG', 'Singapore', 1.3521, 103.8198)
+} %}
+{% set destinations = namespace(entries=[]) %}
 {% for sensor in groups.get('sensors', []) | sort %}
-{% if hostvars[sensor].public_ip | default('', true) %}
-{% set destination_ips.entries = destination_ips.entries + [(sensor, hostvars[sensor].public_ip)] %}
+{% set location = hostvars[sensor].location | default(sensor.split('-') | last, true) %}
+{% set public_ip = hostvars[sensor].public_ip | default('', true) %}
+{% if location in datacenters and public_ip %}
+{% set country_code, country_name, latitude, longitude = datacenters[location] %}
+{% set geo = {
+  'ip': public_ip,
+  'latitude': latitude,
+  'longitude': longitude,
+  'country_code2': country_code,
+  'country_name': country_name,
+  'location': {'lat': latitude, 'lon': longitude}
+} %}
+{% set destinations.entries = destinations.entries + [(sensor, geo)] %}
 {% endif %}
 {% endfor %}
 input {
@@ -26,28 +44,21 @@ filter {
         ecs_compatibility => disabled
       }
     }
-{% if destination_ips.entries %}
-    if [sensor] and (![geoip_ext][ip] or ![geoip_ext][latitude] or ![geoip_ext][longitude] or
-                     ![geoip_ext][country_code2] or ![geoip_ext][country_name]) {
+{% if destinations.entries %}
+    if [sensor] {
       translate {
         source => "sensor"
-        target => "[@metadata][tpot_sensor_public_ip]"
+        target => "[@metadata][tpot_sensor_geoip]"
         dictionary => {
-{% for sensor, public_ip in destination_ips.entries %}
-          {{ sensor | to_json }} => {{ public_ip | to_json }}
+{% for sensor, geo in destinations.entries %}
+          {{ sensor | to_json }} => '{{ geo | to_json }}'
 {% endfor %}
         }
       }
-      if [@metadata][tpot_sensor_public_ip] {
-        geoip {
-          source => "[@metadata][tpot_sensor_public_ip]"
-          target => "[@metadata][tpot_sensor_geoip]"
-          ecs_compatibility => disabled
-          tag_on_failure => []
-        }
-        if [@metadata][tpot_sensor_geoip][location] and [@metadata][tpot_sensor_geoip][country_code2] and
-           [@metadata][tpot_sensor_geoip][country_name] {
-          mutate { copy => { "[@metadata][tpot_sensor_geoip]" => "geoip_ext" } }
+      if [@metadata][tpot_sensor_geoip] {
+        json {
+          source => "[@metadata][tpot_sensor_geoip]"
+          target => "geoip_ext"
         }
       }
     }
