@@ -129,6 +129,7 @@ func TestDockerSandboxRunnerReadsJadxSources(t *testing.T) {
 
 func TestDockerSandboxRunnerKillsContainerOnTimeout(t *testing.T) {
 	var rmCalled bool
+	var runCount int
 	var containerName string
 	execFn := func(ctx context.Context, _ string, args ...string) ([]byte, error) {
 		if len(args) >= 3 && args[0] == "rm" && args[1] == "-f" {
@@ -138,6 +139,7 @@ func TestDockerSandboxRunnerKillsContainerOnTimeout(t *testing.T) {
 			}
 			return nil, nil
 		}
+		runCount++
 		for i, a := range args {
 			if a == "--name" && i+1 < len(args) {
 				containerName = args[i+1]
@@ -149,7 +151,6 @@ func TestDockerSandboxRunnerKillsContainerOnTimeout(t *testing.T) {
 
 	cfg := DefaultSandboxConfig()
 	cfg.Timeout = 10 * time.Millisecond
-	cfg.RizinImage = ""
 	runner, err := NewDockerSandboxRunner(cfg, execFn)
 	if err != nil {
 		t.Fatal(err)
@@ -160,5 +161,8 @@ func TestDockerSandboxRunnerKillsContainerOnTimeout(t *testing.T) {
 	}
 	if !rmCalled {
 		t.Fatal("expected docker rm -f cleanup on sandbox timeout")
+	}
+	if runCount != 1 {
+		t.Fatalf("expected fallback to be skipped after timeout, got %d container runs", runCount)
 	}
 }
