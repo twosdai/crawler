@@ -499,6 +499,36 @@ func TestFollowResumesAfterRestart(t *testing.T) {
 		expect(t, scanOnce(t, path), "job-000001-a", 3)
 	})
 
+	for name, repoint := range map[string]bool{"symlink target rotated": false, "symlink repointed": true} {
+		t.Run(name, func(t *testing.T) {
+			logs := t.TempDir()
+			target := filepath.Join(logs, "cowrie.json")
+			link := filepath.Join(t.TempDir(), "cowrie.json")
+			appendTo(t, target, login)
+			if err := os.Symlink(target, link); err != nil {
+				t.Fatal(err)
+			}
+			scanOnce(t, link)
+			appendTo(t, target, input)
+			if repoint {
+				next := filepath.Join(t.TempDir(), "cowrie.json")
+				appendTo(t, next, closed)
+				if err := os.Remove(link); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(next, link); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if err := os.Rename(target, target+".2026-01-01"); err != nil {
+					t.Fatal(err)
+				}
+				appendTo(t, target, closed)
+			}
+			expect(t, scanOnce(t, link), "job-000001-a", 3)
+		})
+	}
+
 	for name, replacement := range map[string]string{
 		"truncated while stopped": other,
 		"rewritten in place":      other + strings.Repeat("\n", len(closed)),

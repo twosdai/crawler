@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/twosdai/crawler/internal/pipeline"
 )
@@ -21,6 +22,7 @@ type cowrieState struct {
 	Dev         uint64                    `json:"dev"`
 	Ino         uint64                    `json:"ino"`
 	Offset      int64                     `json:"offset"`
+	TargetDir   string                    `json:"target_dir,omitempty"`
 	HeadLen     int                       `json:"head_len"`
 	HeadHash    string                    `json:"head_hash"`
 	Sessionizer pipeline.SessionizerState `json:"sessionizer"`
@@ -51,16 +53,9 @@ func (s *spoolReader) restoreState() error {
 		return fmt.Errorf("%q is not a sessionizer state file; refusing to overwrite it", s.statePath())
 	}
 
-	candidates := []string{s.opts.cowrie}
-	dir := filepath.Dir(s.opts.cowrie)
-	entries, err := os.ReadDir(dir)
+	candidates, err := s.checkpointCandidates(state.TargetDir)
 	if err != nil {
-		return fmt.Errorf("list Cowrie log directory: %w", err)
-	}
-	for _, entry := range entries {
-		if entry.Type().IsRegular() {
-			candidates = append(candidates, filepath.Join(dir, entry.Name()))
-		}
+		return err
 	}
 	for _, path := range candidates {
 		f, info, ok := openCheckpointed(path, state)
@@ -73,6 +68,40 @@ func (s *spoolReader) restoreState() error {
 	}
 	s.sessionizer.Restore(state.Sessionizer)
 	return nil
+}
+
+// checkpointCandidates lists where the checkpointed file may now be: the configured
+// path, then the files beside it and beside its symlink target, past and present.
+func (s *spoolReader) checkpointCandidates(savedTargetDir string) ([]string, error) {
+	candidates := []string{s.opts.cowrie}
+	dirs := []string{filepath.Dir(s.opts.cowrie), s.targetDir(), savedTargetDir}
+	for i, dir := range dirs {
+		if dir == "" || slices.Contains(dirs[:i], dir) {
+			continue
+		}
+		entries, err := os.ReadDir(dir)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("list Cowrie log directory: %w", err)
+		}
+		for _, entry := range entries {
+			if entry.Type().IsRegular() {
+				candidates = append(candidates, filepath.Join(dir, entry.Name()))
+			}
+		}
+	}
+	return candidates, nil
+}
+
+// targetDir is the directory of the file the Cowrie path resolves to, if it resolves.
+func (s *spoolReader) targetDir() string {
+	target, err := filepath.EvalSymlinks(s.opts.cowrie)
+	if err != nil {
+		return ""
+	}
+	return filepath.Dir(target)
 }
 
 // openCheckpointed opens path only if it is still the file the checkpoint describes.
@@ -117,6 +146,7 @@ func (s *spoolReader) saveState() error {
 		Dev:         id.dev,
 		Ino:         id.ino,
 		Offset:      s.cowrieOffset,
+		TargetDir:   s.targetDir(),
 		HeadLen:     headLen,
 		HeadHash:    hex.EncodeToString(headHash[:]),
 		Sessionizer: s.sessionizer.Snapshot(),
