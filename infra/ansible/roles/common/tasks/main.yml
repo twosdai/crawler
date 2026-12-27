@@ -11,6 +11,26 @@
       - ansible_host == wg_ip
     fail_msg: Bootstrap WireGuard and supply the verified public key for every inventory host.
 
+- name: Configure the approved Ubuntu Apt mirror
+  vars:
+    common_apt_mirror: "{{ crawler_apt_mirror | default(crawler_apt_mirror_default) }}"
+  when: common_apt_mirror | length > 0
+  block:
+    - name: Require an HTTPS Apt mirror URL
+      ansible.builtin.assert:
+        that:
+          - common_apt_mirror is match('^https://[^/]+(/.*)?$')
+          - common_apt_mirror.split() == [common_apt_mirror]
+
+    - name: Set the Ubuntu package and security sources
+      ansible.builtin.template:
+        src: ubuntu.sources.j2
+        dest: /etc/apt/sources.list.d/ubuntu.sources
+        owner: root
+        group: root
+        mode: '0644'
+      register: common_apt_sources
+
 - name: Install host packages
   ansible.builtin.apt:
     name:
@@ -22,6 +42,7 @@
       - unattended-upgrades
       - wireguard
     state: present
+    update_cache: "{{ common_apt_sources.changed | default(false) }}"
 
 - name: Harden SSH authentication
   ansible.builtin.copy:

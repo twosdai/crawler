@@ -49,6 +49,14 @@ documentation-only public addresses; it is not a deployment inventory.
   registry endpoints and redirects; approve private artifact storage
   HTTPS destinations separately if the Go shipper uses them. Do not
   allow general web access.
+- To rotate the mirror on existing sensors, first add the new mirror IPs
+  to the cloud and host HTTPS allowlists while keeping the old IPs
+  allowed. Then update `sensor_apt_mirror` and regenerate the Ansible
+  inventory, or set `crawler_apt_mirror` for the sensor hosts directly.
+  Run the sensor playbook; it updates the Ubuntu package and security
+  sources before installing packages. Remove the old IPs after verifying
+  the new mirror. An unset or empty mirror leaves existing sources
+  untouched, and no server replacement is required.
 - Confirm quota, location/server-type availability, image manifests for
   both CPU architectures, and the RGW/S3 backend's conditional lockfile
   behavior with your real account before relying on it. The load balancer

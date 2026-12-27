@@ -47,6 +47,11 @@ run "option_b_default_is_closed" {
     ])
     error_message = "Only WireGuard may be reachable from the public internet before rollout."
   }
+
+  assert {
+    condition     = output.ansible_inventory.all.children.sensors.vars.crawler_apt_mirror == ""
+    error_message = "Without a custom mirror, Ansible must leave the existing Apt sources untouched."
+  }
 }
 
 run "global_rollout_opens_only_configured_ports" {
@@ -131,7 +136,13 @@ run "sensor_egress_updates_do_not_change_bootstrap" {
   command = plan
 
   variables {
+    sensor_apt_mirror  = "https://mirror.example.net/ubuntu/"
     sensor_https_cidrs = ["192.0.2.55/32"]
+  }
+
+  assert {
+    condition     = output.ansible_inventory.all.children.sensors.vars.crawler_apt_mirror == var.sensor_apt_mirror
+    error_message = "Ansible inventory must carry the approved sensor mirror for in-place rotation."
   }
 
   assert {

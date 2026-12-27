@@ -47,6 +47,7 @@ locals {
         },
         {
           sensors = {
+            vars = { crawler_apt_mirror = var.sensor_apt_mirror }
             hosts = {
               for name, host in local.sensor_hosts : name => merge(host, {
                 ansible_host = host.wg_ip
