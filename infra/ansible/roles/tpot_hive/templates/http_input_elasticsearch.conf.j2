@@ -27,7 +27,44 @@ input {
 }
 
 filter {
-  if [type] == "Cowrie" {
+  if [type] == "Ddospot" {
+    if ![src_ip] { drop {} }
+    date { match => ["time", "yyyy-MM-dd HH:mm:ss.SSSSSS"] }
+    if [path] == "/data/ddospot/log/dnspot.log" {
+      mutate { replace => { "dest_port" => "53" } }
+    } else if [path] == "/data/ddospot/log/ntpot.log" {
+      mutate { replace => { "dest_port" => "123" } }
+    } else if [path] == "/data/ddospot/log/ssdpot.log" {
+      mutate { replace => { "dest_port" => "1900" } }
+    }
+  } else if [type] == "Heralding" {
+    date {
+      match => ["timestamp", "yyyy-MM-dd HH:mm:ss.SSSSSS"]
+      timezone => "UTC"
+    }
+    mutate {
+      rename => {
+        "source_ip" => "src_ip"
+        "source_port" => "src_port"
+        "destination_ip" => "dest_ip"
+        "destination_port" => "dest_port"
+        "protocol" => "proto"
+      }
+    }
+  } else if [type] in ["Dionaea", "ConPot"] {
+    date { match => ["timestamp", "ISO8601"] }
+  }
+  if [type] in ["Cowrie", "ElasticPot", "Dionaea", "Ddospot", "ConPot", "Heralding"] {
+    if [type] in ["Dionaea", "Ddospot", "ConPot"] and "_jsonparsefailure" in [tags] { drop {} }
+    if [type] == "Dionaea" {
+      mutate { gsub => ["src_ip", "^::ffff:", ""] }
+      if [dst_port] == 81 or [dst_port] == "81" {
+        mutate { replace => { "dst_port" => "80" } }
+      }
+    }
+    if [type] == "ConPot" and ![dest_port] and ![dst_port] {
+      mutate { add_field => { "dest_port" => "161" } }
+    }
     if [sensor] {
       mutate { copy => { "sensor" => "t-pot_hostname" } }
     }
@@ -36,6 +73,9 @@ filter {
     }
     if [dest_port] {
       mutate { convert => { "dest_port" => "integer" } }
+    }
+    if [src_port] {
+      mutate { convert => { "src_port" => "integer" } }
     }
     if [src_ip] and (![geoip][country_code2] or ![geoip][latitude] or ![geoip][longitude]) {
       geoip {

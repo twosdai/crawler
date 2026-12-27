@@ -36,6 +36,55 @@ services:
 {% endif %}
     volumes:
       - {{ crawler_tpot_root }}/elasticpot/log:/opt/elasticpot/log
+{% set honeypots = [
+  ('dionaea', 'tcp', [('80', '81'), ('443', '443'), ('445', '445'), ('1433', '1433'), ('3306', '3306')]),
+  ('heralding', 'tcp', [('5900', '5900')]),
+  ('ddospot', 'udp', [('53', '53'), ('123', '123'), ('1900', '1900')]),
+  ('conpot', 'udp', [('161', '161')])
+] %}
+{% for name, protocol, mappings in honeypots %}
+{% set allowed = crawler_sensor_tcp_ports if protocol == 'tcp' else crawler_sensor_udp_ports %}
+{% set ports = mappings | selectattr('0', 'in', allowed) | list %}
+  {{ name }}:
+    image: {{ crawler_tpot_repo }}/{{ name }}:{{ crawler_tpot_version }}
+    platform: linux/amd64
+    restart: unless-stopped
+    read_only: true
+    security_opt: [no-new-privileges:true]
+    sysctls:
+      net.ipv4.ip_unprivileged_port_start: '0'
+    networks: [{{ name }}]
+{% if ports %}
+    ports:
+{% for external, internal in ports %}
+      - "{{ public_ip }}:{{ external }}:{{ internal }}/{{ protocol }}"
+{% endfor %}
+{% endif %}
+{% if name == 'heralding' %}
+    tmpfs: ["/tmp/heralding:uid=2000,gid=2000"]
+{% elif name == 'conpot' %}
+    environment:
+      CONPOT_CONFIG: /etc/conpot/conpot.cfg
+      CONPOT_JSON_LOG: /var/log/conpot/conpot_IEC104.json
+      CONPOT_LOG: /var/log/conpot/conpot_IEC104.log
+      CONPOT_TEMPLATE: IEC104
+      CONPOT_TMP: /tmp/conpot
+    tmpfs: ["/tmp/conpot:uid=2000,gid=2000"]
+{% endif %}
+    volumes:
+{% if name == 'dionaea' %}
+      - {{ crawler_tpot_root }}/dionaea:/opt/dionaea/var/dionaea
+      - {{ crawler_tpot_root }}/dionaea/log:/opt/dionaea/var/log
+{% elif name == 'heralding' %}
+      - {{ crawler_tpot_root }}/heralding/log:/var/log/heralding
+{% elif name == 'ddospot' %}
+      - {{ crawler_tpot_root }}/ddospot/log:/opt/ddospot/ddospot/logs
+      - {{ crawler_tpot_root }}/ddospot/bl:/opt/ddospot/ddospot/bl
+      - {{ crawler_tpot_root }}/ddospot/db:/opt/ddospot/ddospot/db
+{% elif name == 'conpot' %}
+      - {{ crawler_tpot_root }}/conpot/log:/var/log/conpot
+{% endif %}
+{% endfor %}
 {% endif %}
   logstash:
     image: {{ crawler_tpot_repo }}/logstash:{{ crawler_tpot_version }}
@@ -57,12 +106,18 @@ services:
       - {{ crawler_tpot_root }}/cowrie/log:/data/cowrie/log:ro
 {% if arch == 'amd64' %}
       - {{ crawler_tpot_root }}/elasticpot/log:/data/elasticpot/log:ro
+{% for name, protocol, mappings in honeypots %}
+      - {{ crawler_tpot_root }}/{{ name }}/log:/data/{{ name }}/log:ro
+{% endfor %}
 {% endif %}
       - cursors:/usr/share/logstash/data
 networks:
   cowrie:
 {% if arch == 'amd64' %}
   elasticpot:
+{% for name, protocol, mappings in honeypots %}
+  {{ name }}:
+{% endfor %}
 {% endif %}
 volumes:
   cursors:
