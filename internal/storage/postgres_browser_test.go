@@ -1,0 +1,74 @@
+package storage
+
+import (
+	"context"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestPostgresBrowserStorage(t *testing.T) {
+	dsn := os.Getenv("CRAWLER_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("CRAWLER_TEST_DATABASE_URL is not configured")
+	}
+	ctx := context.Background()
+	db, err := OpenPostgres(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	store := NewPostgresStore(db)
+	sha, scope := strings.Repeat("e", 64), "test-"+t.Name()+time.Now().Format(time.RFC3339Nano)
+	cleanup := func() {
+		_, _ = db.ExecContext(ctx, "DELETE FROM payloads WHERE sha256 = $1", sha)
+		_, _ = db.ExecContext(ctx, "DELETE FROM ai_usage WHERE scope = $1", scope)
+	}
+	cleanup()
+	defer cleanup()
+	if _, err := db.ExecContext(ctx, "INSERT INTO payloads (sha256, size_bytes, file_type) VALUES ($1, 3, 'elf')", sha); err != nil {
+		t.Fatal(err)
+	}
+	missing, err := store.PayloadsWithoutFunctions(ctx)
+	if err != nil || !slices.Contains(missing, sha) {
+		t.Fatalf("missing = %v, %v", missing, err)
+	}
+	want := []Function{{Name: "main", Address: "1000", Callees: []string{`odd"name,{}`}, Code: "int main(){}"}, {Name: "a", Code: "x"}}
+	for range 2 {
+		if err := store.SavePayloadFunctions(ctx, sha, want); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := store.PayloadFunctions(ctx, sha)
+	if err != nil || len(got) != 2 || got[0].Name != "main" || !slices.Equal(got[0].Callees, want[0].Callees) {
+		t.Fatalf("functions = %+v, %v", got, err)
+	}
+	payloads, err := store.ListPayloads(ctx, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	index := slices.IndexFunc(payloads, func(p PayloadSummary) bool { return p.SHA256 == sha })
+	if index < 0 || payloads[index].FunctionCount != 2 {
+		t.Fatalf("payload summary missing: %+v", payloads)
+	}
+
+	ledger := store.TokenLedger(scope)
+	day := time.Now()
+	for _, step := range []struct {
+		tokens int64
+		want   bool
+	}{{101, false}, {60, true}, {50, false}, {40, true}, {1, false}} {
+		ok, err := ledger.Reserve(ctx, day, step.tokens, 100)
+		if err != nil || ok != step.want {
+			t.Fatalf("Reserve(%d) = %v, %v", step.tokens, ok, err)
+		}
+	}
+	if err := ledger.Adjust(ctx, day, -30); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := ledger.Reserve(ctx, day, 30, 100); err != nil || !ok {
+		t.Fatalf("after adjust = %v, %v", ok, err)
+	}
+}

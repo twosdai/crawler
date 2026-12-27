@@ -1,0 +1,10 @@
+{{template "head" .}}
+<h2>Sign in</h2>
+<p>Use your Grafana login.</p>
+{{if .Error}}<p class="error">{{.Error}}</p>{{end}}
+<form method="post" action="/login">
+<p><input name="user" autocomplete="username" placeholder="username" required></p>
+<p><input name="password" type="password" autocomplete="current-password" placeholder="password" required></p>
+<button>Sign in</button>
+</form>
+{{template "foot" .}}

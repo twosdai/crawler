@@ -94,6 +94,7 @@ func ToAttackReport(report PipelineReport, job AnalysisJob, region string) (stor
 		result.Payloads = append(result.Payloads, storage.PayloadDetail{
 			Payload:           storage.Payload{SHA256: payload.SHA256, SizeBytes: payload.SizeBytes, FileType: string(payload.Format)},
 			DecompiledSummary: databaseText(payload.DecompiledCode), YARAHits: ruleMatches,
+			Functions: databaseFunctions(payload.Functions),
 		})
 	}
 	for _, hash := range job.PayloadSHAs {
@@ -109,6 +110,18 @@ func ToAttackReport(report PipelineReport, job AnalysisJob, region string) (stor
 		})
 	}
 	return result, nil
+}
+
+func databaseFunctions(functions []storage.Function) []storage.Function {
+	out := make([]storage.Function, len(functions))
+	for i, f := range functions {
+		callees := make([]string, len(f.Callees))
+		for j, callee := range f.Callees {
+			callees[j] = databaseText(callee)
+		}
+		out[i] = storage.Function{Name: databaseText(f.Name), Address: databaseText(f.Address), Callees: callees, Code: databaseText(f.Code)}
+	}
+	return out
 }
 
 func databaseText(s string) string {

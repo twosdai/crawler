@@ -1,0 +1,12 @@
+{{template "head" .}}
+<h2>Captured payloads</h2>
+<table>
+<tr><th>SHA-256</th><th>Type</th><th>Bytes</th><th>Functions</th><th>Rule hits</th><th>Last seen (UTC)</th></tr>
+{{range .Payloads}}<tr>
+<td><a href="/payload/{{.SHA256}}">{{.SHA256}}</a></td><td>{{.FileType}}</td><td>{{.SizeBytes}}</td>
+<td>{{if .FunctionCount}}{{.FunctionCount}}{{else if .Decompiled}}text only{{else}}—{{end}}</td>
+<td>{{range .YARAHits}}{{.}} {{end}}</td>
+<td>{{if not .LastSeen.IsZero}}{{.LastSeen.UTC.Format "2006-01-02 15:04"}}{{end}}</td>
+</tr>{{else}}<tr><td colspan="6">No payloads captured yet.</td></tr>{{end}}
+</table>
+{{template "foot" .}}

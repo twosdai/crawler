@@ -6,7 +6,7 @@ table inet crawler {
     type filter hook input priority filter; policy drop;
 {% if dashboard_peer_ips %}
 {% if crawler_role == 'platform' %}
-    iifname "wg0" ip saddr { {{ dashboard_peer_ips }} } ip daddr {{ wg_ip }} tcp dport 3000 accept
+    iifname "wg0" ip saddr { {{ dashboard_peer_ips }} } ip daddr {{ wg_ip }} tcp dport { 3000, 8090 } accept
 {% endif %}
     iifname "wg0" ip saddr { {{ dashboard_peer_ips }} } drop
 {% endif %}
@@ -25,7 +25,7 @@ table inet crawler {
 {% endif %}
 {% if crawler_role == 'platform' %}
     iifname "wg0" tcp dport { 3100, 8080 } accept
-    iifname "wg0" ip saddr {{ crawler_admin_peer.wg_ip }} tcp dport { 3000, 9090 } accept
+    iifname "wg0" ip saddr {{ crawler_admin_peer.wg_ip }} tcp dport { 3000, 8090, 9090 } accept
 {% if crawler_api_lb_private_ip | default(None) %}
     ip saddr {{ crawler_api_lb_private_ip }} ip daddr {{ private_ip }} tcp dport 8080 accept
 {% endif %}

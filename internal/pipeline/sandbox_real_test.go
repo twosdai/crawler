@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/twosdai/crawler/internal/storage"
 )
 
 const fixtureMarker = "CRAWLER-HARMLESS-FIXTURE"
@@ -56,6 +58,11 @@ func TestRealSandboxAnalyzesFixtures(t *testing.T) {
 			}
 			if !strings.Contains(res.DecompiledCode, tc.code) {
 				t.Errorf("decompiled code lacks %q:\n%s", tc.code, res.DecompiledCode)
+			}
+			if tc.tool == "ghidra" && !slices.ContainsFunc(res.Functions, func(f storage.Function) bool {
+				return f.Name == "main" && f.Address != "" && f.Code != "" && slices.Contains(f.Callees, "crawler_fixture_banner")
+			}) {
+				t.Errorf("function export = %+v, warnings = %v", res.Functions, res.Warnings)
 			}
 			// The marker is compressed inside the JAR, so YARA only sees it in the ELF.
 			if tc.file == "hello.elf" && !slices.Contains(res.RuleMatches, "crawler_test_fixture") {

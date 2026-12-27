@@ -164,7 +164,7 @@
   retries: 30
   delay: 2
   changed_when: false
-  when: (crawler_go_binaries | default({})).get(arch, {}).keys() | intersect(['api', 'sessionizer', 'worker']) | length > 0
+  when: (crawler_go_binaries | default({})).get(arch, {}).keys() | intersect(['api', 'sessionizer', 'worker', 'browser']) | length > 0
 
 - name: Provision the Go Query API
   ansible.builtin.include_role:
@@ -173,6 +173,46 @@
   vars:
     common_app_name: api
     common_app_after: crawler-platform.service
+
+- name: Provision the private malware browser
+  when: "'browser' in (crawler_go_binaries | default({})).get(arch, {})"
+  block:
+    - name: Require settings for AI questions
+      ansible.builtin.assert:
+        that:
+          - crawler_browser_llm_endpoint is match('^https://[A-Za-z0-9.:-]+(/[A-Za-z0-9._~/-]*)?$')
+          - crawler_browser_llm_model is match('^[A-Za-z0-9][A-Za-z0-9._:/@+-]*$')
+          - crawler_browser_ai_daily_token_budget | string is match('^[0-9]+$')
+        fail_msg: Supply an HTTPS API base URL, a model identifier, and a non-negative daily token budget.
+      when: crawler_browser_ai_enabled | bool
+
+    - name: Provision the browser's encrypted AI credential
+      ansible.builtin.include_role:
+        name: worker
+        tasks_from: llm-credential
+      vars:
+        ansible_pipelining: true
+        worker_llm_credential_service: browser
+        crawler_worker_llm_api_key: "{{ crawler_browser_llm_api_key | default('') }}"  # noqa var-naming[no-role-prefix]
+      when: crawler_browser_ai_enabled | bool
+
+    - name: Provision the malware browser service
+      ansible.builtin.include_role:
+        name: common
+        tasks_from: app
+      vars:
+        common_app_name: browser
+        common_app_after: crawler-platform.service
+        common_app_args:
+          - "-addr={{ wg_ip }}:8090"
+          - "-grafana-url=http://{{ wg_ip }}:3000"
+        common_app_llm_credential: "{{ crawler_browser_ai_enabled | bool }}"
+        common_app_credential_changed: "{{ worker_llm_credential_copy.changed | default(false) }}"
+        common_app_extra_environment: "{{ common_browser_llm_environment if crawler_browser_ai_enabled | bool else '' }}"
+        common_browser_llm_environment: |
+          CRAWLER_LLM_ENDPOINT={{ crawler_browser_llm_endpoint }}
+          CRAWLER_LLM_MODEL={{ crawler_browser_llm_model }}
+          CRAWLER_AI_DAILY_TOKEN_BUDGET={{ crawler_browser_ai_daily_token_budget }}
 
 - name: Configure the Grafana attack lineage datasource
   ansible.builtin.include_tasks: lineage-datasource.yml

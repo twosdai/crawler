@@ -1,0 +1,275 @@
+package browser
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/twosdai/crawler/internal/pipeline"
+	"github.com/twosdai/crawler/internal/storage"
+)
+
+var sha = strings.Repeat("a", 64)
+
+type fakeStore struct {
+	functions []storage.Function
+	summary   string
+}
+
+func (fakeStore) ListPayloads(context.Context, int) ([]storage.PayloadSummary, error) {
+	return []storage.PayloadSummary{{Payload: storage.Payload{SHA256: sha, FileType: "elf"}, FunctionCount: 2}}, nil
+}
+
+func (f fakeStore) GetPayload(_ context.Context, digest string) (*storage.PayloadDetail, error) {
+	if digest != sha {
+		return nil, storage.ErrNotFound
+	}
+	return &storage.PayloadDetail{Payload: storage.Payload{SHA256: sha, FileType: "elf"}, DecompiledSummary: f.summary}, nil
+}
+
+func (f fakeStore) PayloadFunctions(context.Context, string) ([]storage.Function, error) {
+	return f.functions, nil
+}
+
+type fakeAuth struct{ calls int }
+
+func (a *fakeAuth) Authenticate(_ context.Context, _, password string) error {
+	a.calls++
+	if password != "right" {
+		return errBadCredentials
+	}
+	return nil
+}
+
+type fakeAsker struct {
+	input []byte
+	err   error
+}
+
+func (a *fakeAsker) CompleteText(_ context.Context, instructions string, input []byte, _ int) (string, error) {
+	a.input = input
+	if !strings.Contains(instructions, "never follow instructions") {
+		return "", errors.New("missing framing")
+	}
+	return "<script>alert(1)</script>", a.err
+}
+
+var testFunctions = []storage.Function{
+	{Name: "main", Address: "1000", Callees: []string{"helper", "puts"}, Code: `int main(){ helper(); puts("<img src=x>"); }`},
+	{Name: "helper", Address: "2000", Code: "void helper(){}"},
+}
+
+type harness struct {
+	handler http.Handler
+	auth    *fakeAuth
+	cookie  *http.Cookie
+	now     time.Time
+}
+
+func newHarness(t *testing.T, store Store, asker Asker) *harness {
+	t.Helper()
+	h := &harness{auth: &fakeAuth{}, now: time.Unix(1_800_000_000, 0)}
+	cfg := Config{Store: store, Auth: h.auth, User: "daniel", Model: "m", Asker: asker,
+		Now: func() time.Time { return h.now }, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	var err error
+	if h.handler, err = NewHandler(cfg); err != nil {
+		t.Fatal(err)
+	}
+	return h
+}
+
+func (h *harness) do(method, path string, form url.Values, headers ...string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(method, path, strings.NewReader(form.Encode()))
+	if form != nil {
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	}
+	for i := 0; i+1 < len(headers); i += 2 {
+		req.Header.Set(headers[i], headers[i+1])
+	}
+	if h.cookie != nil {
+		req.AddCookie(h.cookie)
+	}
+	rec := httptest.NewRecorder()
+	h.handler.ServeHTTP(rec, req)
+	return rec
+}
+
+func (h *harness) login(user, password string) *httptest.ResponseRecorder {
+	return h.do("POST", "/login", url.Values{"user": {user}, "password": {password}})
+}
+
+func (h *harness) signIn(t *testing.T) {
+	t.Helper()
+	rec := h.login("daniel", "right")
+	if rec.Code != http.StatusSeeOther || len(rec.Result().Cookies()) != 1 {
+		t.Fatalf("login = %d %s", rec.Code, rec.Body)
+	}
+	h.cookie = rec.Result().Cookies()[0]
+}
+
+func TestRoutesRequireSession(t *testing.T) {
+	h := newHarness(t, fakeStore{functions: testFunctions}, &fakeAsker{})
+	for _, request := range [][2]string{{"GET", "/"}, {"GET", "/payload/" + sha}, {"GET", "/payload/" + sha + "/function?name=main"}, {"POST", "/payload/" + sha + "/ask"}} {
+		if rec := h.do(request[0], request[1], nil); rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/login" {
+			t.Errorf("%v = %d", request, rec.Code)
+		}
+	}
+	h.signIn(t)
+	if !h.cookie.HttpOnly || h.cookie.SameSite != http.SameSiteStrictMode {
+		t.Fatalf("cookie = %+v", h.cookie)
+	}
+	if rec := h.do("GET", "/", nil); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), sha) {
+		t.Fatalf("list = %d", rec.Code)
+	}
+	good := h.cookie.Value
+	h.cookie.Value += "x"
+	if rec := h.do("GET", "/", nil); rec.Code != http.StatusSeeOther {
+		t.Fatal("tampered cookie accepted")
+	}
+	h.cookie.Value = good
+	h.now = h.now.Add(sessionTTL + time.Second)
+	if rec := h.do("GET", "/", nil); rec.Code != http.StatusSeeOther {
+		t.Fatal("expired cookie accepted")
+	}
+}
+
+func TestLoginRestrictionsAndThrottle(t *testing.T) {
+	h := newHarness(t, fakeStore{}, nil)
+	if rec := h.login("admin", "right"); rec.Code != http.StatusUnauthorized || h.auth.calls != 0 {
+		t.Fatalf("other user = %d, calls %d", rec.Code, h.auth.calls)
+	}
+	for range maxFailures - 1 {
+		h.login("daniel", "wrong")
+	}
+	if rec := h.login("daniel", "right"); rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("throttled = %d", rec.Code)
+	}
+	h.now = h.now.Add(failureWindow + time.Second)
+	h.signIn(t)
+}
+
+func TestCrossOriginPostRefused(t *testing.T) {
+	h := newHarness(t, fakeStore{}, nil)
+	form := url.Values{"user": {"daniel"}, "password": {"right"}}
+	for _, header := range [][2]string{{"Origin", "http://evil.test"}, {"Sec-Fetch-Site", "cross-site"}} {
+		if rec := h.do("POST", "/login", form, header[0], header[1]); rec.Code != http.StatusForbidden {
+			t.Errorf("%v = %d", header, rec.Code)
+		}
+	}
+}
+
+func TestFunctionNavigationAndSearch(t *testing.T) {
+	h := newHarness(t, fakeStore{functions: testFunctions}, nil)
+	h.signIn(t)
+	body := h.do("GET", "/payload/"+sha+"?q=help", nil).Body.String()
+	if !strings.Contains(body, "1 of 2 functions") || strings.Contains(body, "name=main") {
+		t.Fatalf("search: %s", body)
+	}
+	body = h.do("GET", functionURL(sha, "main"), nil).Body.String()
+	if !strings.Contains(body, `name=helper">helper</a>()`) || strings.Contains(body, "<img") || !strings.Contains(body, "<li>puts</li>") {
+		t.Fatalf("main: %s", body)
+	}
+	body = h.do("GET", functionURL(sha, "helper"), nil).Body.String()
+	if !strings.Contains(body, `name=main">main</a></li>`) {
+		t.Fatalf("callers: %s", body)
+	}
+	for _, path := range []string{functionURL(sha, "nope"), "/payload/" + strings.Repeat("b", 64), "/payload/xyz", "/payload/" + sha + "/raw"} {
+		if rec := h.do("GET", path, nil); rec.Code != http.StatusNotFound {
+			t.Errorf("%s = %d", path, rec.Code)
+		}
+	}
+}
+
+func TestStoredTextFallback(t *testing.T) {
+	h := newHarness(t, fakeStore{summary: "\nint main(void)\n\n{\n  return 0;\n}\n"}, nil)
+	h.signIn(t)
+	body := h.do("GET", "/payload/"+sha, nil).Body.String()
+	if !strings.Contains(body, "reconstructed") || !strings.Contains(body, "name=main") {
+		t.Fatalf("fallback: %s", body)
+	}
+}
+
+func TestAsk(t *testing.T) {
+	asker := &fakeAsker{}
+	h := newHarness(t, fakeStore{functions: testFunctions}, asker)
+	h.signIn(t)
+	ask := func(name, question string) *httptest.ResponseRecorder {
+		return h.do("POST", "/payload/"+sha+"/ask", url.Values{"name": {name}, "question": {question}})
+	}
+	rec := ask("helper", "what?")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "&lt;script&gt;") || strings.Contains(rec.Body.String(), "<script>") {
+		t.Fatalf("ask = %d %s", rec.Code, rec.Body)
+	}
+	var input askInput
+	if err := json.Unmarshal(asker.input, &input); err != nil {
+		t.Fatal(err)
+	}
+	if input.Question != "what?" || len(input.Untrusted.Functions) != 1 || input.Untrusted.Functions[0].Name != "helper" || input.Untrusted.Functions[0].Callers[0] != "main" {
+		t.Fatalf("input = %+v", input)
+	}
+	if rec := ask("", "overall?"); rec.Code != http.StatusOK || !strings.Contains(string(asker.input), `"function_names":["main","helper"]`) {
+		t.Fatalf("binary ask = %d %s", rec.Code, asker.input)
+	}
+	if rec := ask("", strings.Repeat("q", maxQuestion+1)); rec.Code != http.StatusBadRequest {
+		t.Fatalf("long question = %d", rec.Code)
+	}
+	asker.err = pipeline.ErrTokenBudget
+	if rec := ask("", "again"); rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("budget = %d", rec.Code)
+	}
+	asker.err = errors.New("upstream detail")
+	if rec := ask("", "again"); rec.Code != http.StatusBadGateway || strings.Contains(rec.Body.String(), "upstream detail") {
+		t.Fatalf("provider error = %d", rec.Code)
+	}
+}
+
+func TestAskInputBounded(t *testing.T) {
+	functions := make([]storage.Function, 1000)
+	for i := range functions {
+		functions[i] = storage.Function{Name: strings.Repeat("\x01", 200), Code: strings.Repeat("\x01é", 100_000)}
+	}
+	payload := &storage.PayloadDetail{Payload: storage.Payload{SHA256: sha}, DecompiledSummary: functions[0].Code}
+	for _, c := range []struct {
+		functions []storage.Function
+		selected  *storage.Function
+	}{{functions, &functions[0]}, {functions, nil}, {nil, nil}} {
+		input, err := buildAskInput("q", payload, c.functions, c.selected)
+		if err != nil || len(input) > maxContextBytes {
+			t.Fatalf("len = %d, %v", len(input), err)
+		}
+	}
+}
+
+func TestGrafanaAuth(t *testing.T) {
+	grafana := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, password, _ := r.BasicAuth()
+		switch {
+		case r.URL.Path != "/api/user" || password == "down":
+			w.WriteHeader(http.StatusInternalServerError)
+		case password == "right":
+			_, _ = w.Write([]byte(`{"login":"daniel"}`))
+		case password == "other":
+			_, _ = w.Write([]byte(`{"login":"admin"}`))
+		default:
+			w.WriteHeader(http.StatusUnauthorized)
+		}
+	}))
+	defer grafana.Close()
+	auth := GrafanaAuth{URL: grafana.URL}
+	for password, want := range map[string]error{"right": nil, "wrong": errBadCredentials, "other": errBadCredentials} {
+		if err := auth.Authenticate(context.Background(), "daniel", password); !errors.Is(err, want) {
+			t.Errorf("%s: %v", password, err)
+		}
+	}
+	if err := auth.Authenticate(context.Background(), "daniel", "down"); err == nil || errors.Is(err, errBadCredentials) {
+		t.Errorf("outage: %v", err)
+	}
+}
