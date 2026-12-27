@@ -122,6 +122,9 @@ func TestMigrationFiles(t *testing.T) {
 	if err != nil || len(migrations) == 0 || migrations[0].Name != "001_initial_schema.sql" {
 		t.Fatalf("unexpected migration list: %v, %v", len(migrations), err)
 	}
+	if len(migrations) < 2 || migrations[1].Name != "002_pipeline_state.sql" {
+		t.Fatal("missing pipeline state migration")
+	}
 	for _, required := range []string{"create_hypertable('attacks', 'started_at')", "create_hypertable('attack_timeline_events', 'occurred_at')",
 		"CREATE TABLE attack_analyses", "CREATE TABLE payloads", "CREATE TABLE attack_payloads", "CREATE TABLE api_keys"} {
 		if !strings.Contains(migrations[0].SQL, required) {
@@ -132,5 +135,47 @@ func TestMigrationFiles(t *testing.T) {
 		if migrations[i-1].Name >= migrations[i].Name {
 			t.Errorf("migrations out of order at %s", migrations[i].Name)
 		}
+	}
+}
+
+func TestMemorySaveAttackReport(t *testing.T) {
+	ctx := context.Background()
+	m := NewMemoryStore(MemoryData{})
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	report := AttackReport{
+		Attack:   Attack{ID: "saved", StartedAt: start, Protocol: "ssh", DestinationPort: 22, SourceIP: "192.0.2.1"},
+		Timeline: []TimelineEvent{{OccurredAt: start, Sequence: 2}, {OccurredAt: start, Sequence: 1}},
+		Analysis: &AttackAnalysis{Narrative: "first report"},
+		Payloads: []PayloadDetail{{Payload: Payload{SHA256: strings.Repeat("a", 64)}}},
+	}
+	if err := m.SaveAttackReport(ctx, report); err != nil {
+		t.Fatal(err)
+	}
+	events, err := m.GetAttackTimeline(ctx, report.Attack.ID)
+	if err != nil || len(events) != 2 || events[0].Sequence != 1 {
+		t.Fatalf("saved timeline: %v, %v", events, err)
+	}
+	analysis, err := m.GetAttackAnalysis(ctx, report.Attack.ID)
+	if err != nil || len(analysis.Payloads) != 1 {
+		t.Fatalf("saved analysis: %+v, %v", analysis, err)
+	}
+	sha := report.Payloads[0].SHA256
+	if err := m.SaveAttackReport(ctx, AttackReport{Attack: report.Attack}); err != nil {
+		t.Fatal(err)
+	}
+	events, err = m.GetAttackTimeline(ctx, report.Attack.ID)
+	if err != nil || events == nil || len(events) != 0 {
+		t.Fatalf("cleared timeline: %v, %v", events, err)
+	}
+	if _, err := m.GetAttackAnalysis(ctx, report.Attack.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("cleared analysis: %v", err)
+	}
+	payload, err := m.GetPayload(ctx, sha)
+	if err != nil || len(payload.Attacks) != 0 {
+		t.Fatalf("cleared payload links: %+v, %v", payload, err)
+	}
+	report.Attack.StartedAt = start.Add(time.Hour)
+	if err := m.SaveAttackReport(ctx, report); err == nil {
+		t.Fatal("accepted conflicting attack start")
 	}
 }

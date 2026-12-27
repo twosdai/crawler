@@ -3,8 +3,10 @@ package storage
 import (
 	"cmp"
 	"context"
+	"fmt"
 	"slices"
 	"strconv"
+	"sync"
 	"time"
 )
 
@@ -18,6 +20,7 @@ type MemoryData struct {
 }
 
 type MemoryStore struct {
+	mu   sync.RWMutex
 	data MemoryData
 }
 
@@ -31,12 +34,7 @@ func NewMemoryStore(data MemoryData) *MemoryStore {
 	slices.SortFunc(m.data.Attacks, compareAttacks)
 	for id, events := range data.Timelines {
 		events = append([]TimelineEvent{}, events...)
-		slices.SortFunc(events, func(a, b TimelineEvent) int {
-			if order := a.OccurredAt.Compare(b.OccurredAt); order != 0 {
-				return order
-			}
-			return cmp.Compare(a.Sequence, b.Sequence)
-		})
+		slices.SortFunc(events, compareTimelineEvents)
 		m.data.Timelines[id] = events
 	}
 	for id, analysis := range data.Analyses {
@@ -50,6 +48,66 @@ func NewMemoryStore(data MemoryData) *MemoryStore {
 	}
 	slices.SortFunc(m.data.Payloads, func(a, b PayloadDetail) int { return cmp.Compare(a.SHA256, b.SHA256) })
 	return m
+}
+
+func compareTimelineEvents(a, b TimelineEvent) int {
+	if order := a.OccurredAt.Compare(b.OccurredAt); order != 0 {
+		return order
+	}
+	return cmp.Compare(a.Sequence, b.Sequence)
+}
+
+var _ Writer = (*MemoryStore)(nil)
+
+func (m *MemoryStore) SaveAttackReport(ctx context.Context, report AttackReport) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	a := cloneAttack(report.Attack)
+	index := slices.IndexFunc(m.data.Attacks, func(other Attack) bool { return other.ID == a.ID })
+	if index < 0 {
+		m.data.Attacks = append(m.data.Attacks, a)
+	} else {
+		if !m.data.Attacks[index].StartedAt.Equal(a.StartedAt) {
+			return fmt.Errorf("attack %q already has a different start time", a.ID)
+		}
+		m.data.Attacks[index] = a
+	}
+	slices.SortFunc(m.data.Attacks, compareAttacks)
+	events := slices.Clone(report.Timeline)
+	slices.SortFunc(events, compareTimelineEvents)
+	m.data.Timelines[a.ID] = events
+	if report.Analysis == nil {
+		delete(m.data.Analyses, a.ID)
+	} else {
+		analysis := cloneAnalysis(*report.Analysis)
+		analysis.AttackID = a.ID
+		analysis.Payloads = []Payload{}
+		m.data.Analyses[a.ID] = analysis
+	}
+	for i := range m.data.Payloads {
+		p := &m.data.Payloads[i]
+		p.Attacks = slices.DeleteFunc(p.Attacks, func(other Attack) bool { return other.ID == a.ID })
+	}
+	for _, payload := range report.Payloads {
+		index := slices.IndexFunc(m.data.Payloads, func(p PayloadDetail) bool { return p.SHA256 == payload.SHA256 })
+		payload.Attacks = []Attack{a}
+		if index < 0 {
+			m.data.Payloads = append(m.data.Payloads, clonePayload(payload))
+			continue
+		}
+		for _, other := range m.data.Payloads[index].Attacks {
+			if other.ID != a.ID {
+				payload.Attacks = append(payload.Attacks, other)
+			}
+		}
+		slices.SortFunc(payload.Attacks, compareAttacks)
+		m.data.Payloads[index] = clonePayload(payload)
+	}
+	slices.SortFunc(m.data.Payloads, func(a, b PayloadDetail) int { return cmp.Compare(a.SHA256, b.SHA256) })
+	return nil
 }
 
 func cloneAttack(a Attack) Attack {
@@ -110,6 +168,8 @@ func (m *MemoryStore) ListAttacks(ctx context.Context, f AttackFilter) ([]Attack
 	if err := ctx.Err(); err != nil {
 		return nil, 0, err
 	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
 	var payload *PayloadDetail
 	if f.PayloadSHA256 != "" {
 		for i := range m.data.Payloads {
@@ -148,6 +208,12 @@ func (m *MemoryStore) GetAttack(ctx context.Context, id string) (*Attack, error)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.getAttack(id)
+}
+
+func (m *MemoryStore) getAttack(id string) (*Attack, error) {
 	for _, a := range m.data.Attacks {
 		if a.ID == id {
 			a = cloneAttack(a)
@@ -158,7 +224,12 @@ func (m *MemoryStore) GetAttack(ctx context.Context, id string) (*Attack, error)
 }
 
 func (m *MemoryStore) GetAttackTimeline(ctx context.Context, id string) ([]TimelineEvent, error) {
-	if _, err := m.GetAttack(ctx, id); err != nil {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if _, err := m.getAttack(id); err != nil {
 		return nil, err
 	}
 	return append([]TimelineEvent{}, m.data.Timelines[id]...), nil
@@ -168,6 +239,8 @@ func (m *MemoryStore) GetAttackAnalysis(ctx context.Context, id string) (*Attack
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
 	a, ok := m.data.Analyses[id]
 	if !ok {
 		return nil, ErrNotFound
@@ -185,6 +258,8 @@ func (m *MemoryStore) GetPayload(ctx context.Context, sha string) (*PayloadDetai
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
 	for _, p := range m.data.Payloads {
 		if p.SHA256 == sha {
 			p = clonePayload(p)
@@ -227,6 +302,8 @@ func (m *MemoryStore) GetTrends(ctx context.Context, f TrendsFilter) (*TrendsRep
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
 	report := emptyTrends()
 	buckets := map[time.Time]int64{}
 	protocols, ports, countries := map[string]int64{}, map[string]int64{}, map[string]int64{}

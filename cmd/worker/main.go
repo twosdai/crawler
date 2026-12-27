@@ -6,10 +6,16 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
+	"log/slog"
 	"os"
+	"os/signal"
+	"syscall"
+	"time"
 
 	"github.com/twosdai/crawler/internal/observability"
 	"github.com/twosdai/crawler/internal/pipeline"
+	"github.com/twosdai/crawler/internal/storage"
 )
 
 type streamJobQueue struct {
@@ -24,31 +30,41 @@ func (streamJobQueue) Dequeue(context.Context) (pipeline.AnalysisJob, error) {
 	return pipeline.AnalysisJob{}, errors.New("streamJobQueue processes jobs inline on Enqueue")
 }
 
+type options struct {
+	cowrie, artifacts, ttyDir, out, metricsAddr string
+	sandbox, once                               bool
+}
+
 func main() {
-	var (
-		cowriePath   = flag.String("cowrie", "", "path to Cowrie JSONL log file")
-		artifactsDir = flag.String("artifacts", "", "optional directory containing downloaded payload artifacts")
-		ttyDir       = flag.String("tty-dir", "", "optional base directory containing Cowrie ttylog files")
-		outPath      = flag.String("out", "", "optional file path to write JSON reports (defaults to stdout)")
-		useSandbox   = flag.Bool("sandbox", false, "enable air-gapped Docker sandbox for binary decompilation")
-	)
+	var opts options
+	flag.StringVar(&opts.cowrie, "cowrie", "", "path to Cowrie JSONL log file")
+	flag.StringVar(&opts.artifacts, "artifacts", "", "optional directory containing downloaded payload artifacts")
+	flag.StringVar(&opts.ttyDir, "tty-dir", "", "optional base directory containing Cowrie ttylog files")
+	flag.StringVar(&opts.out, "out", "", "optional file path to write JSON reports in -cowrie mode (defaults to stdout)")
+	flag.StringVar(&opts.metricsAddr, "metrics-addr", "", "optional HTTP address for /metrics and /healthz")
+	flag.BoolVar(&opts.sandbox, "sandbox", false, "enable air-gapped Docker sandbox for binary decompilation")
+	flag.BoolVar(&opts.once, "once", true, "drain the current PostgreSQL queue and exit instead of polling")
 	flag.Parse()
 
-	logger := observability.NewLogger(os.Stderr)
-	if *cowriePath == "" {
-		logger.Error("-cowrie flag is required")
+	logOut := os.Stdout
+	if opts.cowrie != "" && opts.out == "" {
+		logOut = os.Stderr
+	}
+	logger := observability.NewServiceLogger(logOut, "crawler-worker", observability.ParseLogLevel(os.Getenv("LOG_LEVEL")))
+	databaseURL := os.Getenv("DATABASE_URL")
+	if opts.cowrie == "" && databaseURL == "" {
+		logger.Error("-cowrie or DATABASE_URL is required")
 		os.Exit(2)
 	}
-
-	f, err := os.Open(*cowriePath)
-	if err != nil {
-		logger.Error("open cowrie log failed", "path", *cowriePath, "error", err)
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	if err := run(ctx, opts, databaseURL, logger, os.Stdout); err != nil && ctx.Err() == nil {
+		logger.Error("worker stopped", "error", err)
 		os.Exit(1)
 	}
-	defer func() { _ = f.Close() }()
+}
 
-	ctx := context.Background()
-
+func run(ctx context.Context, opts options, databaseURL string, logger *slog.Logger, output io.Writer) error {
 	var aiProvider pipeline.AIProvider = &pipeline.MockAIProvider{}
 	if endpoint := os.Getenv("CRAWLER_LLM_ENDPOINT"); endpoint != "" {
 		p, err := pipeline.NewOpenAICompatibleProvider(pipeline.OpenAICompatibleConfig{
@@ -57,38 +73,71 @@ func main() {
 			Model:    os.Getenv("CRAWLER_LLM_MODEL"),
 		})
 		if err != nil {
-			logger.Error("init llm provider failed", "error", err)
-			os.Exit(1)
+			return fmt.Errorf("init LLM provider: %w", err)
 		}
 		aiProvider = p
 	}
 
 	staticAnalyzer := &pipeline.StaticAnalyzer{}
-	if *useSandbox {
+	if opts.sandbox {
 		runner, err := pipeline.NewDockerSandboxRunner(pipeline.DefaultSandboxConfig(), nil)
 		if err != nil {
-			logger.Error("init docker sandbox failed", "error", err)
-			os.Exit(1)
+			return fmt.Errorf("init Docker sandbox: %w", err)
 		}
 		staticAnalyzer.Sandbox = runner
 	}
 
-	orch, err := pipeline.NewOrchestrator(pipeline.NewMemoryDedupStore(), staticAnalyzer, aiProvider, logger)
+	var (
+		dedup  pipeline.DedupStore
+		queue  *pipeline.PostgresJobQueue
+		writer storage.Writer
+	)
+	if databaseURL != "" {
+		startup, cancel := context.WithTimeout(ctx, 15*time.Second)
+		db, err := storage.OpenPostgres(startup, databaseURL)
+		cancel()
+		if err != nil {
+			return err
+		}
+		defer func() { _ = db.Close() }()
+		queue = pipeline.NewPostgresJobQueue(db)
+		dedup = pipeline.NewPostgresDedupStore(db)
+		writer = storage.NewPostgresStore(db)
+	}
+	reg := observability.NewRegistry()
+	orch, err := pipeline.NewOrchestrator(dedup, staticAnalyzer, aiProvider, logger)
 	if err != nil {
-		logger.Error("init orchestrator failed", "error", err)
-		os.Exit(1)
+		return err
 	}
-	if *artifactsDir != "" {
-		orch.Artifacts = pipeline.DirArtifactLoader{Dir: *artifactsDir}
+	orch.Metrics = reg
+	if opts.artifacts != "" {
+		orch.Artifacts = pipeline.DirArtifactLoader{Dir: opts.artifacts}
 	}
-	if *ttyDir != "" {
-		orch.TTY = pipeline.DirTTYLoader{BaseDir: *ttyDir}
+	if opts.ttyDir != "" {
+		orch.TTY = pipeline.DirTTYLoader{BaseDir: opts.ttyDir}
 	}
+	closeMetrics, err := observability.StartMetricsServer(opts.metricsAddr, reg, logger)
+	if err != nil {
+		return fmt.Errorf("start metrics server: %w", err)
+	}
+	defer closeMetrics()
+	logger.Info("starting worker", "metrics_addr", opts.metricsAddr, "queue_mode", opts.cowrie == "")
+	if opts.cowrie == "" {
+		return runQueue(ctx, orch, queue, writer, opts.once)
+	}
+	return runFile(ctx, orch, writer, opts, output)
+}
 
+func runFile(ctx context.Context, orch *pipeline.Orchestrator, writer storage.Writer, opts options, output io.Writer) error {
+	f, err := os.Open(opts.cowrie)
+	if err != nil {
+		return fmt.Errorf("open Cowrie log: %w", err)
+	}
+	defer func() { _ = f.Close() }()
 	reports := make([]pipeline.PipelineReport, 0)
 	queue := streamJobQueue{
 		process: func(ctx context.Context, job pipeline.AnalysisJob) error {
-			rep, err := orch.ProcessJob(ctx, job)
+			rep, err := process(ctx, orch, writer, job)
 			if err != nil {
 				return fmt.Errorf("process job %s: %w", job.JobID, err)
 			}
@@ -99,28 +148,78 @@ func main() {
 
 	sz, err := pipeline.NewSessionizer(queue, pipeline.SessionizerConfig{})
 	if err != nil {
-		logger.Error("init sessionizer failed", "error", err)
-		os.Exit(1)
+		return err
 	}
 
 	if _, err := sz.IngestJSONL(ctx, f); err != nil {
-		logger.Error("ingest cowrie jsonl failed", "error", err)
-		os.Exit(1)
+		return fmt.Errorf("ingest Cowrie JSONL: %w", err)
 	}
 
 	outBytes, err := json.MarshalIndent(reports, "", "  ")
 	if err != nil {
-		logger.Error("marshal reports failed", "error", err)
-		os.Exit(1)
+		return fmt.Errorf("marshal reports: %w", err)
 	}
 
-	if *outPath != "" {
-		if err := os.WriteFile(*outPath, outBytes, 0o600); err != nil {
-			logger.Error("write output file failed", "path", *outPath, "error", err)
-			os.Exit(1)
+	if opts.out != "" {
+		if err := os.WriteFile(opts.out, outBytes, 0o600); err != nil {
+			return fmt.Errorf("write output file: %w", err)
 		}
-		logger.Info("pipeline complete", "reports", len(reports), "out", *outPath)
-		return
+	} else if _, err := fmt.Fprintln(output, string(outBytes)); err != nil {
+		return fmt.Errorf("write reports: %w", err)
 	}
-	fmt.Println(string(outBytes))
+	orch.Logger.Info("pipeline complete", "reports", len(reports), "out", opts.out)
+	return nil
+}
+
+func process(ctx context.Context, orch *pipeline.Orchestrator, writer storage.Writer, job pipeline.AnalysisJob) (pipeline.PipelineReport, error) {
+	report, err := orch.ProcessJob(ctx, job)
+	if err != nil || writer == nil {
+		return report, err
+	}
+	record, err := pipeline.ToAttackReport(report, job, "")
+	if err != nil {
+		return report, err
+	}
+	return report, writer.SaveAttackReport(ctx, record)
+}
+
+func runQueue(ctx context.Context, orch *pipeline.Orchestrator, queue *pipeline.PostgresJobQueue, writer storage.Writer, once bool) error {
+	var failures int
+	orch.UpdateQueueDepth(ctx, queue)
+	for {
+		var job pipeline.AnalysisJob
+		var err error
+		if once {
+			var found bool
+			job, found, err = queue.TryDequeue(ctx)
+			if err == nil && !found {
+				orch.UpdateQueueDepth(ctx, queue)
+				if failures > 0 {
+					return fmt.Errorf("%d queued jobs failed", failures)
+				}
+				return nil
+			}
+		} else {
+			job, err = queue.Dequeue(ctx)
+		}
+		if err != nil {
+			return err
+		}
+		orch.UpdateQueueDepth(ctx, queue)
+		_, jobErr := process(ctx, orch, writer, job)
+		finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		err = queue.Finish(finishCtx, job.JobID, jobErr)
+		cancel()
+		if err != nil {
+			return fmt.Errorf("finish job %s: %w", job.JobID, errors.Join(jobErr, err))
+		}
+		if jobErr != nil {
+			if once {
+				failures++
+			}
+			orch.Logger.Error("process job failed", "job_id", job.JobID, "error", jobErr)
+			continue
+		}
+		orch.Logger.Info("job persisted", "job_id", job.JobID, "session_id", job.SessionID)
+	}
 }

@@ -17,6 +17,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/twosdai/crawler/internal/observability"
 )
 
 const (
@@ -34,6 +36,8 @@ type Config struct {
 	DeleteAfterUpload bool
 	MaxFileSizeBytes  int64
 	PollInterval      time.Duration
+	Region            string
+	Metrics           *observability.Registry
 }
 
 // Validate checks that the shipper configuration is internally consistent.
@@ -56,6 +60,28 @@ func (c Config) Validate() error {
 // PayloadDigest returns the SHA-256 digest of a raw payload.
 func PayloadDigest(payload []byte) [sha256.Size]byte {
 	return sha256.Sum256(payload)
+}
+
+func LoadEncryptionKey(keyFile string) ([]byte, error) {
+	raw := strings.TrimSpace(os.Getenv("CRAWLER_SHIPPER_KEY_HEX"))
+	if strings.TrimSpace(keyFile) != "" {
+		data, err := os.ReadFile(keyFile)
+		if err != nil {
+			return nil, fmt.Errorf("read key file: %w", err)
+		}
+		raw = strings.TrimSpace(string(data))
+		if raw == "" {
+			return nil, errors.New("key file is empty")
+		}
+	}
+	if raw == "" {
+		return nil, nil
+	}
+	key, err := hex.DecodeString(raw)
+	if err != nil || len(key) != aes256KeySize {
+		return nil, errors.New("shipper encryption key must contain 64 hex characters")
+	}
+	return key, nil
 }
 
 // EncryptPayload encrypts plaintext with AES-256-GCM and prepends a random nonce.
@@ -203,6 +229,9 @@ func (s *Shipper) ScanOnce(ctx context.Context) ([]ArtifactRecord, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read spool dir %q: %w", s.cfg.SpoolDir, err)
 	}
+	if s.cfg.Metrics != nil {
+		s.cfg.Metrics.RecordSensorHeartbeat(s.cfg.SensorID, s.cfg.Region, s.now())
+	}
 
 	sort.Slice(entries, func(i, j int) bool {
 		return entries[i].Name() < entries[j].Name()
@@ -235,6 +264,13 @@ func (s *Shipper) ScanOnce(ctx context.Context) ([]ArtifactRecord, error) {
 
 		fullPath := filepath.Join(s.cfg.SpoolDir, name)
 		rec, err := s.shipFile(ctx, fullPath, name)
+		if s.cfg.Metrics != nil {
+			status := "ok"
+			if err != nil {
+				status = "error"
+			}
+			s.cfg.Metrics.RecordArtifactShipped(s.cfg.SensorID, status)
+		}
 		if err != nil {
 			return records, err
 		}

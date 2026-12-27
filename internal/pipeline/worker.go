@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"github.com/twosdai/crawler/internal/observability"
 )
 
 // ArtifactLoader fetches raw payload bytes by SHA-256 hex digest for static analysis.
@@ -139,6 +141,7 @@ type Orchestrator struct {
 	Artifacts ArtifactLoader
 	TTY       TTYLoader
 	Logger    *slog.Logger
+	Metrics   *observability.Registry
 	Stats     OrchestratorStats
 	now       func() time.Time
 }
@@ -204,10 +207,17 @@ func (o *Orchestrator) ProcessJob(ctx context.Context, job AnalysisJob) (Pipelin
 
 	// 3. Static analysis & decompilation per unique payload SHA-256 (deduplicated by SHA-256).
 	var payloadResults []StaticAnalysisResult
+	var observeDecompilation func(string, time.Duration, error)
+	if o.Metrics != nil {
+		observeDecompilation = o.Metrics.ObserveDecompilation
+	}
 	for _, sha := range payloadSHAs {
 		cached, found, err := o.Dedup.LookupPayload(ctx, sha)
 		if err != nil {
 			return PipelineReport{}, fmt.Errorf("lookup payload %s: %w", sha, err)
+		}
+		if o.Metrics != nil {
+			o.Metrics.RecordDedupLookup(found)
 		}
 		if found {
 			var res StaticAnalysisResult
@@ -228,7 +238,7 @@ func (o *Orchestrator) ProcessJob(ctx context.Context, job AnalysisJob) (Pipelin
 			warnings = append(warnings, fmt.Sprintf("artifact %s unavailable: %v", sha, err))
 			continue
 		}
-		res, err := o.Static.Analyze(ctx, fname, raw)
+		res, err := o.Static.analyze(ctx, fname, raw, observeDecompilation)
 		if err != nil {
 			return PipelineReport{}, fmt.Errorf("static analyze %s: %w", sha, err)
 		}
@@ -273,6 +283,9 @@ func (o *Orchestrator) ProcessJob(ctx context.Context, job AnalysisJob) (Pipelin
 		if err != nil {
 			return PipelineReport{}, fmt.Errorf("lookup session dedup: %w", err)
 		}
+		if o.Metrics != nil {
+			o.Metrics.RecordDedupLookup(found)
+		}
 		if found {
 			var priorAI AIAnalysisResult
 			if err := json.Unmarshal(cachedSess.AnalysisJSON, &priorAI); err == nil {
@@ -293,11 +306,19 @@ func (o *Orchestrator) ProcessJob(ctx context.Context, job AnalysisJob) (Pipelin
 	}
 
 	// 6. Run AI analysis stage and cache result for future dedup hits.
+	started := time.Now()
 	aiRes, err := o.AI.AnalyzeAttack(ctx, AIAnalysisRequest{
 		Timeline: timeline,
 		Payloads: payloadResults,
 		IOCs:     mergedIOCs,
 	})
+	if o.Metrics != nil {
+		provider := aiRes.Provider
+		if provider == "" {
+			provider = "unknown"
+		}
+		o.Metrics.ObserveLLMRequest(provider, uint64(max(aiRes.PromptTokens, 0)), uint64(max(aiRes.CompletionTokens, 0)), time.Since(started))
+	}
 	if err != nil {
 		return PipelineReport{}, fmt.Errorf("ai analysis: %w", err)
 	}
@@ -327,6 +348,20 @@ func (o *Orchestrator) ProcessJob(ctx context.Context, job AnalysisJob) (Pipelin
 		"payloads", len(payloadResults),
 	)
 	return report, nil
+}
+
+func (o *Orchestrator) UpdateQueueDepth(ctx context.Context, queue interface {
+	PendingDepth(context.Context) (int64, error)
+}) {
+	if o.Metrics == nil {
+		return
+	}
+	depth, err := queue.PendingDepth(ctx)
+	if err != nil {
+		o.Logger.Warn("read analysis queue depth", "error", err)
+		return
+	}
+	o.Metrics.SetQueueDepth(depth)
 }
 
 // RunQueue consumes jobs from queue until ctx is cancelled, passing each report to sink.

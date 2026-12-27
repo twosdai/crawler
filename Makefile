@@ -1,6 +1,6 @@
 TOFU_DIR := infra/tofu
 
-.PHONY: lint test build tofu-fmt tofu-validate check
+.PHONY: lint test build tofu-fmt tofu-validate tofu-test ansible-lint check
 
 lint:
 	golangci-lint run ./...
@@ -18,4 +18,10 @@ tofu-validate:
 	tofu -chdir=$(TOFU_DIR) init -backend=false -input=false
 	tofu -chdir=$(TOFU_DIR) validate
 
-check: lint test build tofu-fmt tofu-validate
+tofu-test:
+	tofu -chdir=$(TOFU_DIR) test
+
+ansible-lint:
+	cd infra/ansible && ansible-lint
+
+check: lint test build tofu-fmt tofu-validate tofu-test ansible-lint

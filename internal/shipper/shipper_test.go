@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/twosdai/crawler/internal/observability"
 )
 
 func TestConfigValidate(t *testing.T) {
@@ -33,6 +36,50 @@ func TestConfigValidate(t *testing.T) {
 				t.Errorf("Validate() returned %v; want error: %t", err, tt.wantErr)
 			}
 		})
+	}
+}
+
+type brokenStore struct{ ObjectStore }
+
+func (brokenStore) Exists(context.Context, string) (bool, error) {
+	return false, errors.New("store unavailable")
+}
+
+func TestShipperMetrics(t *testing.T) {
+	dir := t.TempDir()
+	reg := observability.NewRegistry()
+	cfg := Config{SpoolDir: dir, SensorID: "source", Region: "local", Metrics: reg}
+	ctx := context.Background()
+	sh, err := New(cfg, newMemoryStore(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if records, err := sh.ScanOnce(ctx); err != nil || len(records) != 0 {
+		t.Fatalf("empty scan: %d records, %v", len(records), err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "sample"), []byte("synthetic marker"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sh.ScanOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	sh, err = New(cfg, brokenStore{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sh.ScanOnce(ctx); err == nil {
+		t.Fatal("expected store failure")
+	}
+	rec := httptest.NewRecorder()
+	reg.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	for _, want := range []string{
+		`crawler_artifacts_shipped_total{sensor="source",status="ok"} 1`,
+		`crawler_artifacts_shipped_total{sensor="source",status="error"} 1`,
+		`crawler_sensor_last_heartbeat_timestamp_seconds{sensor="source",region="local"}`,
+	} {
+		if !strings.Contains(rec.Body.String(), want) {
+			t.Errorf("metrics missing %q", want)
+		}
 	}
 }
 

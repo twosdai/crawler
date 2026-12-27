@@ -2,13 +2,11 @@ package main
 
 import (
 	"context"
-	"encoding/hex"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
 	"os/signal"
-	"strings"
 	"syscall"
 	"time"
 
@@ -18,24 +16,26 @@ import (
 
 func main() {
 	var (
-		spoolDir = flag.String("spool", "", "honeypot artifact spool directory to watch")
-		destDir  = flag.String("dest", "", "local object store destination directory")
-		sensorID = flag.String("sensor", "local-sensor", "sensor identifier attached to uploaded metadata")
-		prefix   = flag.String("prefix", "crawler", "object key prefix")
-		keyFile  = flag.String("key-file", "", "optional path to file containing 64-char hex AES-256-GCM key (or set CRAWLER_SHIPPER_KEY_HEX)")
-		deleteOK = flag.Bool("delete", false, "delete local spool files after confirmed upload")
-		once     = flag.Bool("once", true, "scan once and exit instead of polling")
-		interval = flag.Duration("interval", 5*time.Second, "poll interval when -once=false")
+		spoolDir    = flag.String("spool", "", "honeypot artifact spool directory to watch")
+		destDir     = flag.String("dest", "", "local object store destination directory")
+		sensorID    = flag.String("sensor", "local-sensor", "sensor identifier attached to uploaded metadata")
+		prefix      = flag.String("prefix", "crawler", "object key prefix")
+		keyFile     = flag.String("key-file", "", "optional path to file containing 64-char hex AES-256-GCM key (or set CRAWLER_SHIPPER_KEY_HEX)")
+		deleteOK    = flag.Bool("delete", false, "delete local spool files after confirmed upload")
+		once        = flag.Bool("once", true, "scan once and exit instead of polling")
+		interval    = flag.Duration("interval", 5*time.Second, "poll interval when -once=false")
+		region      = flag.String("region", "", "region label for sensor heartbeat metrics")
+		metricsAddr = flag.String("metrics-addr", "", "optional HTTP address for /metrics and /healthz")
 	)
 	flag.Parse()
 
-	logger := observability.NewLogger(os.Stdout)
+	logger := observability.NewServiceLogger(os.Stdout, "crawler-shipper", observability.ParseLogLevel(os.Getenv("LOG_LEVEL")))
 	if *spoolDir == "" || *destDir == "" {
 		logger.Error("both -spool and -dest flags are required")
 		os.Exit(2)
 	}
 
-	key, err := loadEncryptionKey(*keyFile)
+	key, err := shipper.LoadEncryptionKey(*keyFile)
 	if err != nil {
 		logger.Error("load encryption key failed", "error", err)
 		os.Exit(2)
@@ -47,6 +47,7 @@ func main() {
 		os.Exit(1)
 	}
 
+	reg := observability.NewRegistry()
 	s, err := shipper.New(shipper.Config{
 		SpoolDir:          *spoolDir,
 		SensorID:          *sensorID,
@@ -54,6 +55,8 @@ func main() {
 		EncryptionKey:     key,
 		DeleteAfterUpload: *deleteOK,
 		PollInterval:      *interval,
+		Region:            *region,
+		Metrics:           reg,
 	}, store, logger)
 	if err != nil {
 		logger.Error("init shipper failed", "error", err)
@@ -62,6 +65,12 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	closeMetrics, err := observability.StartMetricsServer(*metricsAddr, reg, logger)
+	if err != nil {
+		logger.Error("start metrics server", "error", err)
+		os.Exit(1)
+	}
+	defer closeMetrics()
 
 	if *once {
 		records, err := s.ScanOnce(ctx)
@@ -78,28 +87,4 @@ func main() {
 		logger.Error("shipper stopped with error", "error", err)
 		os.Exit(1)
 	}
-}
-
-func loadEncryptionKey(keyFile string) ([]byte, error) {
-	var rawHex string
-	switch {
-	case strings.TrimSpace(keyFile) != "":
-		data, err := os.ReadFile(keyFile)
-		if err != nil {
-			return nil, fmt.Errorf("read key file: %w", err)
-		}
-		rawHex = strings.TrimSpace(string(data))
-		if rawHex == "" {
-			return nil, fmt.Errorf("key file %q is empty", keyFile)
-		}
-	case strings.TrimSpace(os.Getenv("CRAWLER_SHIPPER_KEY_HEX")) != "":
-		rawHex = strings.TrimSpace(os.Getenv("CRAWLER_SHIPPER_KEY_HEX"))
-	default:
-		return nil, nil
-	}
-	key, err := hex.DecodeString(rawHex)
-	if err != nil {
-		return nil, fmt.Errorf("decode hex key: %w", err)
-	}
-	return key, nil
 }

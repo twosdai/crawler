@@ -1,0 +1,123 @@
+x-crawler-app: &crawler-app
+  image: crawler-local:dev
+  build: .
+  init: true
+
+x-crawler-db-env: &crawler-db-env
+  DATABASE_URL: postgres://crawler:crawler-local@timescaledb:5432/crawler?sslmode=disable
+
+services:
+  timescaledb:
+    image: timescale/timescaledb:latest-pg16
+    environment:
+      POSTGRES_DB: crawler
+      POSTGRES_USER: crawler
+      POSTGRES_PASSWORD: crawler-local
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "crawler", "-d", "crawler", "-h", "127.0.0.1"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+
+  shipper:
+    <<: *crawler-app
+    command: ["shipper", "-once=false", "-spool=/spool", "-dest=/objects", "-sensor=local-sensor", "-region=local", "-metrics-addr=:9102"]
+    volumes:
+      - ./internal/pipeline/testdata:/spool:ro
+      - objects:/objects
+      - crawler-logs:/var/log/crawler
+
+  sessionizer:
+    <<: *crawler-app
+    command: ["sessionizer", "-once=false", "-spool-dir=/objects", "-region=local", "-metrics-addr=:9103"]
+    environment: *crawler-db-env
+    depends_on:
+      timescaledb:
+        condition: service_healthy
+    volumes:
+      - objects:/objects:ro
+      - crawler-logs:/var/log/crawler
+
+  worker:
+    <<: *crawler-app
+    command: ["worker", "-once=false", "-artifacts=/fixtures/artifacts", "-metrics-addr=:9101"]
+    environment: *crawler-db-env
+    depends_on:
+      timescaledb:
+        condition: service_healthy
+    volumes:
+      - ./internal/pipeline/testdata/artifacts:/fixtures/artifacts:ro
+      - crawler-logs:/var/log/crawler
+
+  api:
+    <<: *crawler-app
+    command: ["api"]
+    environment:
+      <<: *crawler-db-env
+      API_ADDR: 0.0.0.0:8080
+      API_ALLOW_INSECURE_REMOTE: "true"
+      API_KEYS: "local:${CRAWLER_LOCAL_API_KEY:-local-demo}:read"
+    depends_on:
+      timescaledb:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - crawler-logs:/var/log/crawler
+
+  prometheus:
+    image: prom/prometheus:v3.5.1
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=15d
+    ports:
+      - "127.0.0.1:9090:9090"
+    volumes:
+      - ./observability/prometheus.compose.yml:/etc/prometheus/prometheus.yml:ro
+      - ./observability/alerts:/etc/prometheus/alerts:ro
+      - prometheus-data:/prometheus
+
+  alertmanager:
+    image: prom/alertmanager:v0.28.1
+    ports:
+      - "127.0.0.1:9093:9093"
+    volumes:
+      - ./observability/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - alertmanager-data:/alertmanager
+
+  loki:
+    image: grafana/loki:3.5.7
+    command: -config.file=/etc/loki/config.yml
+    volumes:
+      - ./observability/loki.yml:/etc/loki/config.yml:ro
+      - loki-data:/loki
+
+  promtail:
+    image: grafana/promtail:3.5.7
+    command: -config.file=/etc/promtail/config.yml
+    volumes:
+      - ./observability/promtail.yml:/etc/promtail/config.yml:ro
+      - crawler-logs:/var/log/crawler:ro
+      - promtail-data:/var/lib/promtail
+
+  grafana:
+    image: grafana/grafana:12.4.2
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+
+volumes:
+  postgres-data:
+  objects:
+  crawler-logs:
+  prometheus-data:
+  alertmanager-data:
+  loki-data:
+  promtail-data:
+  grafana-data:

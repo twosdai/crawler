@@ -2,6 +2,9 @@
 
 ## Run locally
 
+For the full synthetic shipper-to-API flow, use the [root Compose demo](../README.md#local-end-to-end-run).
+Use this directory for the observability-only stack and optional standalone API.
+
 From this directory, on a Linux Docker host with Compose v2 and systemd:
 
 ```sh
@@ -47,7 +50,7 @@ docker compose run --rm --no-deps promtail -config.file=/etc/promtail/config.yml
 
 - Put Prometheus file-discovery YAML in `targets/`. Use filenames ending in
   `.local.yml` (gitignored) and beginning with `crawler-api`, `crawler-worker`,
-  `crawler-shipper`, `node-exporter` or `cadvisor`. One target group per sensor lets you attach
+  `crawler-shipper`, `crawler-sessionizer`, `node-exporter` or `cadvisor`. One target group per sensor lets you attach
   a stable sensor ID, region, and monitored interface to its node exporter:
 
   ```yaml
@@ -70,12 +73,11 @@ docker compose run --rm --no-deps promtail -config.file=/etc/promtail/config.yml
 - Go services should use `internal/observability.NewServiceLogger` for JSON logs,
   `HTTPMiddleware` for named route templates (not concrete paths as metric labels),
   and the registry recording methods at their ingestion, shipping, analysis and
-  heartbeat call sites. Only the health-check counter is wired in the original
-  scaffold; these integration points need to be called by the API, worker and
-  shipper as they are implemented.
+  heartbeat call sites. The local demo wires these into the API, worker, shipper
+  and sessionizer.
 - Promtail reads `/var/log/crawler/*.jsonl` and keeps the original JSON log line
   for Loki queries. Set `service` in each log or name the file
-  `crawler-api.jsonl`, `crawler-worker.jsonl`, or `crawler-shipper.jsonl`.
+  `crawler-api.jsonl`, `crawler-worker.jsonl`, `crawler-shipper.jsonl`, or `crawler-sessionizer.jsonl`.
   For host log files, replace the read-only `crawler-logs` volume mount with the
   host log directory. For systemd, edit the allowed units in `promtail.yml`.
   Kernel nftables drops must use a matching prefix such as `crawler-egress-drop`.
