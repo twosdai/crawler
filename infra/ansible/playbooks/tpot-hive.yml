@@ -1,0 +1,9 @@
+---
+- name: Configure the T-Pot Hive
+  hosts: hive_nodes
+  become: true
+  vars_files:
+    - ../group_vars/all.yml
+  roles:
+    - common
+    - tpot_hive

@@ -1,0 +1,17 @@
+environment           = "prod"
+enable_sensor_ingress = false
+
+# Use public SSH keys only. Set HCLOUD_TOKEN and S3 credentials in the environment.
+# ssh_public_keys = { operator = "ssh-ed25519 AAAA... operator" }
+# wireguard_admin_peer = {
+#   public_key = "OPERATOR_WIREGUARD_PUBLIC_KEY"
+#   endpoint   = "vpn.example.net:51820"
+#   wg_ip      = "10.20.0.1"
+# }
+# sensor_apt_mirror  = "https://mirror.example.net/ubuntu/"
+# sensor_https_cidrs = ["192.0.2.50/32"]
+# sensor_ntp_cidrs   = ["192.0.2.51/32"]
+# api_lb_certificate_ids = [12345]
+
+artifact_bucket_name     = "crawler-artifacts"
+artifact_bucket_endpoint = "https://fsn1.your-objectstorage.com"

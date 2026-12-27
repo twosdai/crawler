@@ -1,0 +1,21 @@
+---
+- name: Install the Docker Compose unit for {{ common_compose_name }}
+  ansible.builtin.template:
+    src: compose.service.j2
+    dest: "/etc/systemd/system/crawler-{{ common_compose_name }}.service"
+    mode: '0644'
+  register: common_compose_unit
+
+- name: Validate the Docker Compose configuration for {{ common_compose_name }}
+  ansible.builtin.command: docker compose config --quiet
+  args:
+    chdir: "{{ crawler_root }}/{{ common_compose_name }}"
+  changed_when: false
+  no_log: "{{ common_compose_secret | default(false) }}"
+
+- name: Enable the Docker Compose unit for {{ common_compose_name }}
+  ansible.builtin.systemd_service:
+    name: "crawler-{{ common_compose_name }}.service"
+    daemon_reload: "{{ common_compose_unit.changed }}"
+    enabled: true
+    state: "{{ (common_compose_unit.changed or common_compose_changed) | ternary('restarted', 'started') }}"

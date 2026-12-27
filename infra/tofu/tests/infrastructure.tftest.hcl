@@ -1,0 +1,160 @@
+mock_provider "hcloud" {
+  mock_resource "hcloud_network" {
+    defaults = { id = "100" }
+  }
+
+  mock_resource "hcloud_firewall" {
+    defaults = { id = "200" }
+  }
+
+  mock_resource "hcloud_server" {
+    defaults = { id = "300" }
+  }
+
+  mock_resource "hcloud_load_balancer" {
+    defaults = { id = "400" }
+  }
+}
+
+run "option_b_default_is_closed" {
+  command = plan
+
+  assert {
+    condition = tomap({ for name, host in output.sensors : name => "${host.location}/${host.server_type}/${host.arch}" }) == tomap({
+      eu-fsn1 = "fsn1/cax21/arm64"
+      eu-hel1 = "hel1/cax21/arm64"
+      us-ash  = "ash/cpx31/amd64"
+      us-hil  = "hil/cpx31/amd64"
+      ap-sin  = "sin/cpx31/amd64"
+    })
+    error_message = "Option B must have two EU Arm sensors and three non-EU x86 sensors."
+  }
+
+  assert {
+    condition = (
+      hcloud_server.hive.server_type == "cax41" && hcloud_server.hive.backups &&
+      hcloud_server.platform.server_type == "cax31" && hcloud_server.platform.backups &&
+      hcloud_server.worker.server_type == "cx43" && !hcloud_server.worker.backups
+    )
+    error_message = "Core hosts must have the planned sizes and backup policy."
+  }
+
+  assert {
+    condition = !var.enable_sensor_ingress && alltrue([
+      for name, firewall in hcloud_firewall.sensor :
+      !output.sensors[name].public_ingress_enabled &&
+      toset([for rule in firewall.rule : "${rule.protocol}/${rule.port}" if rule.direction == "in"]) == toset(["udp/51820"])
+    ])
+    error_message = "Only WireGuard may be reachable from the public internet before rollout."
+  }
+
+  assert {
+    condition     = output.ansible_inventory.all.children.sensors.vars.crawler_apt_mirror == ""
+    error_message = "Without a custom mirror, Ansible must leave the existing Apt sources untouched."
+  }
+}
+
+run "global_rollout_opens_only_configured_ports" {
+  command = plan
+
+  variables {
+    enable_sensor_ingress = true
+  }
+
+  assert {
+    condition = alltrue([
+      for name, firewall in hcloud_firewall.sensor :
+      output.sensors[name].public_ingress_enabled &&
+      toset([for rule in firewall.rule : "${rule.protocol}/${rule.port}" if rule.direction == "in"]) == toset(concat(
+        ["udp/51820"],
+        [for port in var.sensor_public_tcp_ports : "tcp/${port}"],
+        [for port in var.sensor_public_udp_ports : "udp/${port}"],
+      ))
+    ])
+    error_message = "Global rollout must open precisely the configured TCP/UDP ports on each sensor."
+  }
+}
+
+run "per_sensor_rollout_opens_one_sensor" {
+  command = plan
+
+  variables {
+    sensor_ingress_overrides = { eu-fsn1 = true }
+  }
+
+  assert {
+    condition = alltrue([
+      for name, firewall in hcloud_firewall.sensor :
+      output.sensors[name].public_ingress_enabled == (name == "eu-fsn1") &&
+      toset([for rule in firewall.rule : "${rule.protocol}/${rule.port}" if rule.direction == "in"]) == (
+        name == "eu-fsn1" ? toset(concat(
+          ["udp/51820"],
+          [for port in var.sensor_public_tcp_ports : "tcp/${port}"],
+          [for port in var.sensor_public_udp_ports : "udp/${port}"],
+        )) : toset(["udp/51820"])
+      )
+    ])
+    error_message = "The override must open precisely the selected sensor."
+  }
+}
+
+run "empty_port_sets_keep_sensor_closed" {
+  command = plan
+
+  variables {
+    enable_sensor_ingress   = true
+    sensor_public_tcp_ports = []
+    sensor_public_udp_ports = []
+  }
+
+  assert {
+    condition = alltrue([
+      for firewall in hcloud_firewall.sensor :
+      toset([for rule in firewall.rule : "${rule.protocol}/${rule.port}" if rule.direction == "in"]) == toset(["udp/51820"])
+    ])
+    error_message = "The global switch must not invent listeners."
+  }
+}
+
+run "reject_admin_ports_and_unknown_overrides" {
+  command = plan
+
+  variables {
+    sensor_public_tcp_ports  = ["5432", "1-65535"]
+    sensor_public_udp_ports  = ["51820", "00053"]
+    sensor_ingress_overrides = { unknown = true }
+  }
+
+  expect_failures = [
+    var.sensor_public_tcp_ports,
+    var.sensor_public_udp_ports,
+    hcloud_firewall.core,
+  ]
+}
+
+run "sensor_egress_updates_do_not_change_bootstrap" {
+  command = plan
+
+  variables {
+    sensor_apt_mirror  = "https://mirror.example.net/ubuntu/"
+    sensor_https_cidrs = ["192.0.2.55/32"]
+  }
+
+  assert {
+    condition     = output.ansible_inventory.all.children.sensors.vars.crawler_apt_mirror == var.sensor_apt_mirror
+    error_message = "Ansible inventory must carry the approved sensor mirror for in-place rotation."
+  }
+
+  assert {
+    condition = alltrue([
+      for name, sensor in hcloud_server.sensors :
+      !strcontains(sensor.user_data, "192.0.2.55") &&
+      anytrue([
+        for rule in hcloud_firewall.sensor[name].rule :
+        rule.direction == "out" && rule.protocol == "tcp" && rule.port == "443" &&
+        contains(rule.destination_ips, "192.0.2.55/32")
+      ])
+    ])
+    error_message = "HTTPS egress changes belong in the firewall, not the sensor bootstrap configuration."
+  }
+}

@@ -1,0 +1,189 @@
+---
+- name: Check operating system and WireGuard inventory
+  ansible.builtin.assert:
+    that:
+      - ansible_distribution == 'Ubuntu'
+      - ansible_distribution_version is version('24.04', '==')
+      - "ansible_architecture == {'amd64': 'x86_64', 'arm64': 'aarch64'}[arch]"
+      - crawler_wireguard_public_keys is defined
+      - groups['all'] | difference(crawler_wireguard_public_keys | default({})) | length == 0
+      - crawler_admin_peer is not none
+      - ansible_host == wg_ip
+    fail_msg: Bootstrap WireGuard and supply the verified public key for every inventory host.
+
+- name: Configure the approved Ubuntu Apt mirror
+  vars:
+    common_apt_mirror: "{{ crawler_apt_mirror | default(crawler_apt_mirror_default) }}"
+  when: common_apt_mirror | length > 0
+  block:
+    - name: Require an HTTPS Apt mirror URL
+      ansible.builtin.assert:
+        that:
+          - common_apt_mirror is match('^https://[^/]+(/.*)?$')
+          - common_apt_mirror.split() == [common_apt_mirror]
+
+    - name: Set the Ubuntu package and security sources
+      ansible.builtin.template:
+        src: ubuntu.sources.j2
+        dest: /etc/apt/sources.list.d/ubuntu.sources
+        owner: root
+        group: root
+        mode: '0644'
+      register: common_apt_sources
+
+- name: Install host packages
+  ansible.builtin.apt:
+    name:
+      - ca-certificates
+      - docker.io
+      - docker-compose-v2
+      - nftables
+      - prometheus-node-exporter
+      - unattended-upgrades
+      - wireguard
+    state: present
+    update_cache: "{{ common_apt_sources.changed | default(false) }}"
+
+- name: Harden SSH authentication
+  ansible.builtin.copy:
+    dest: /etc/ssh/sshd_config.d/00-crawler.conf
+    mode: '0644'
+    content: |
+      PermitRootLogin no
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+      ListenAddress {{ wg_ip }}
+  notify: Restart crawler SSH
+
+- name: Create the SSH socket override directory
+  ansible.builtin.file:
+    path: /etc/systemd/system/ssh.socket.d
+    state: directory
+    mode: '0755'
+
+- name: Bind the SSH socket to the WireGuard address
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/ssh.socket.d/zz-crawler.conf
+    mode: '0644'
+    content: |
+      [Socket]
+      ListenStream=
+      ListenStream={{ wg_ip }}:22
+      FreeBind=true
+  notify:
+    - Reload crawler systemd
+    - Restart crawler SSH socket
+    - Restart crawler SSH
+
+- name: Enable automatic security updates
+  ansible.builtin.copy:
+    dest: /etc/apt/apt.conf.d/20auto-upgrades
+    mode: '0644'
+    content: |
+      APT::Periodic::Update-Package-Lists "1";
+      APT::Periodic::Unattended-Upgrade "1";
+
+- name: Configure the private host firewall
+  ansible.builtin.template:
+    src: nftables.conf.j2
+    dest: /etc/nftables.conf
+    mode: '0644'
+    validate: /usr/sbin/nft -c -f %s
+  notify: Reload crawler firewall
+
+- name: Read the locally generated WireGuard key
+  ansible.builtin.slurp:
+    src: /etc/wireguard/private.key
+  register: common_wireguard_key
+  no_log: true
+
+- name: Configure the WireGuard full mesh without moving the private key off this host permanently
+  ansible.builtin.template:
+    src: wg0.conf.j2
+    dest: /etc/wireguard/wg0.conf
+    owner: root
+    group: root
+    mode: '0600'
+  no_log: true
+  diff: false
+  notify: Restart crawler WireGuard
+
+- name: Enable the host services
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    enabled: true
+    state: started
+  loop:
+    - nftables.service
+    - wg-quick@wg0.service
+    - docker.service
+    - unattended-upgrades.service
+
+- name: Bind node exporter to the tunnel address
+  ansible.builtin.copy:
+    dest: /etc/default/prometheus-node-exporter
+    mode: '0644'
+    content: |
+      ARGS="--web.listen-address={{ wg_ip }}:9100"
+  notify: Restart crawler node exporter
+
+- name: Ensure node exporter starts after WireGuard
+  ansible.builtin.file:
+    path: /etc/systemd/system/prometheus-node-exporter.service.d
+    state: directory
+    mode: '0755'
+
+- name: Configure node exporter WireGuard dependency
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/prometheus-node-exporter.service.d/wireguard.conf
+    mode: '0644'
+    content: |
+      [Unit]
+      Requires=wg-quick@wg0.service
+      After=wg-quick@wg0.service
+  notify:
+    - Reload crawler systemd
+    - Restart crawler node exporter
+
+- name: Apply network and exporter configuration
+  ansible.builtin.meta: flush_handlers
+
+- name: Enable node exporter
+  ansible.builtin.systemd_service:
+    name: prometheus-node-exporter.service
+    enabled: true
+    state: started
+
+- name: Create the observability configuration directory
+  ansible.builtin.file:
+    path: "{{ crawler_root }}/telemetry"
+    state: directory
+    mode: '0755'
+
+- name: Enable a persistent system journal for private log shipping
+  ansible.builtin.file:
+    path: /var/log/journal
+    state: directory
+    owner: root
+    group: systemd-journal
+    mode: '2755'
+
+- name: Configure the system journal shipper
+  ansible.builtin.template:
+    src: promtail.yml.j2
+    dest: "{{ crawler_root }}/telemetry/promtail.yml"
+    mode: '0644'
+  register: common_promtail_config
+
+- name: Configure host log and container metrics agents
+  ansible.builtin.template:
+    src: telemetry.yml.j2
+    dest: "{{ crawler_root }}/telemetry/compose.yml"
+    mode: '0644'
+  register: common_telemetry_compose
+
+- name: Start host telemetry
+  ansible.builtin.include_tasks: compose.yml
+  vars:
+    common_compose_name: telemetry
+    common_compose_changed: "{{ common_promtail_config.changed or common_telemetry_compose.changed }}"

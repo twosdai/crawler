@@ -1,0 +1,18 @@
+---
+- name: Configure the query, data and observability platform
+  hosts: platform_nodes
+  become: true
+  vars_files:
+    - ../group_vars/all.yml
+  roles:
+    - common
+    - platform
+
+- name: Configure the isolated analysis worker
+  hosts: worker_nodes
+  become: true
+  vars_files:
+    - ../group_vars/all.yml
+  roles:
+    - common
+    - worker

@@ -1,0 +1,44 @@
+---
+- name: Create T-Pot sensor runtime directories
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner }}"
+    group: "{{ item.group }}"
+    mode: '0755'
+  loop:
+    - {path: "{{ crawler_root }}/sensor", owner: root, group: root}
+    - {path: "{{ crawler_tpot_root }}/cowrie/downloads", owner: '2000', group: '2000'}
+    - {path: "{{ crawler_tpot_root }}/cowrie/keys", owner: '2000', group: '2000'}
+    - {path: "{{ crawler_tpot_root }}/cowrie/log/tty", owner: '2000', group: '2000'}
+    - {path: "{{ crawler_tpot_root }}/elasticpot/log", owner: '2000', group: '2000'}
+
+- name: Configure the curated sensor profile
+  ansible.builtin.template:
+    src: docker-compose.yml.j2
+    dest: "{{ crawler_root }}/sensor/compose.yml"
+    mode: '0644'
+  register: tpot_sensor_compose
+
+- name: Configure private forwarding of sensor events
+  ansible.builtin.template:
+    src: sensor.conf.j2
+    dest: "{{ crawler_root }}/sensor/sensor.conf"
+    mode: '0644'
+  register: tpot_sensor_pipeline
+
+- name: Start the T-Pot sensor
+  ansible.builtin.include_role:
+    name: common
+    tasks_from: compose
+  vars:
+    common_compose_name: sensor
+    common_compose_changed: "{{ tpot_sensor_compose.changed or tpot_sensor_pipeline.changed }}"
+
+- name: Provision the Go artifact shipper
+  ansible.builtin.include_role:
+    name: common
+    tasks_from: app
+  vars:
+    common_app_name: shipper
+    common_app_after: crawler-sensor.service

@@ -1,0 +1,9 @@
+---
+crawler_root: /opt/crawler
+crawler_tpot_root: /var/lib/crawler/tpot
+crawler_platform_data: /srv/crawler
+crawler_apt_mirror_default: ''
+crawler_tpot_repo: ghcr.io/telekom-security
+crawler_tpot_version: '24.04.1'
+crawler_promtail_image: grafana/promtail:3.5.12
+crawler_cadvisor_image: gcr.io/cadvisor/cadvisor:v0.52.1

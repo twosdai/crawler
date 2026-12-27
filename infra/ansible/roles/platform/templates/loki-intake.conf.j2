@@ -1,0 +1,13 @@
+server {
+    listen {{ wg_ip }}:3100;
+    client_max_body_size 4m;
+
+    location = /loki/api/v1/push {
+        if ($request_method != POST) { return 403; }
+        proxy_pass http://127.0.0.1:3100/loki/api/v1/push;
+    }
+
+    location / {
+        return 403;
+    }
+}

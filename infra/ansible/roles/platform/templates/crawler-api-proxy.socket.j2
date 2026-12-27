@@ -1,0 +1,12 @@
+[Unit]
+Description=Crawler Query API private listeners
+
+[Socket]
+ListenStream={{ wg_ip }}:8080
+{% if crawler_api_lb_private_ip | default(None) %}
+ListenStream={{ private_ip }}:8080
+{% endif %}
+FreeBind=true
+
+[Install]
+WantedBy=sockets.target

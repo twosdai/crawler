@@ -1,0 +1,37 @@
+services:
+  elasticsearch:
+    image: {{ crawler_tpot_repo }}/elasticsearch:{{ crawler_tpot_version }}
+    platform: linux/{{ arch }}
+    restart: unless-stopped
+    environment:
+      ES_JAVA_OPTS: -Xms2g -Xmx2g
+    volumes:
+      - {{ crawler_tpot_root }}/elk:/data/elk
+    healthcheck:
+      test: [CMD, curl, --fail, --silent, 'http://127.0.0.1:9200/_cluster/health']
+      interval: 10s
+      timeout: 5s
+      retries: 30
+  logstash:
+    image: {{ crawler_tpot_repo }}/logstash:{{ crawler_tpot_version }}
+    platform: linux/{{ arch }}
+    restart: unless-stopped
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+    environment:
+      TPOT_TYPE: HIVE
+      LS_JAVA_OPTS: -Xms1g -Xmx1g
+    ports:
+      - "{{ wg_ip }}:64305:64305/tcp"
+  kibana:
+    image: {{ crawler_tpot_repo }}/kibana:{{ crawler_tpot_version }}
+    platform: linux/{{ arch }}
+    restart: unless-stopped
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+    ports:
+      - "{{ wg_ip }}:64297:5601/tcp"
+    volumes:
+      - ./kibana.yml:/usr/share/kibana/config/kibana.yml:ro
