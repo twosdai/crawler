@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -119,6 +120,12 @@ func (s *spoolReader) scan(ctx context.Context) error {
 		return s.ingest(ctx, s.opts.cowrie, shipper.ObjectMetadata{})
 	}
 	var failures []error
+	type spoolObject struct {
+		path    string
+		modTime time.Time
+		meta    shipper.ObjectMetadata
+	}
+	var objects []spoolObject
 	err := filepath.WalkDir(s.opts.spoolDir, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -154,11 +161,28 @@ func (s *spoolReader) scan(ctx context.Context) error {
 		default:
 			return nil
 		}
-		if err := s.ingest(ctx, path, meta); err != nil {
-			failures = append(failures, fmt.Errorf("ingest %q: %w", path, err))
+		info, err := entry.Info()
+		if err != nil {
+			failures = append(failures, fmt.Errorf("stat %q: %w", path, err))
+		} else {
+			objects = append(objects, spoolObject{path: path, modTime: info.ModTime(), meta: meta})
 		}
 		return nil
 	})
+	slices.SortFunc(objects, func(a, b spoolObject) int {
+		if order := a.modTime.Compare(b.modTime); order != 0 {
+			return order
+		}
+		return strings.Compare(a.path, b.path)
+	})
+	for _, obj := range objects {
+		if ctx.Err() != nil {
+			return errors.Join(append(failures, err, ctx.Err())...)
+		}
+		if err := s.ingest(ctx, obj.path, obj.meta); err != nil {
+			failures = append(failures, fmt.Errorf("ingest %q: %w", obj.path, err))
+		}
+	}
 	return errors.Join(append(failures, err)...)
 }
 

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/twosdai/crawler/internal/observability"
 	"github.com/twosdai/crawler/internal/pipeline"
@@ -106,6 +107,41 @@ func TestScanDirectCowrie(t *testing.T) {
 	job, err := q.Dequeue(ctx)
 	if err != nil || job.SensorID != "override" {
 		t.Fatalf("unexpected job sensor: %q, %v", job.SensorID, err)
+	}
+}
+
+func TestScanSpoolInModificationOrder(t *testing.T) {
+	dir := t.TempDir()
+	reader, q := newTestReader(t, options{spoolDir: dir})
+	ctx := context.Background()
+	if err := reader.scan(ctx); err != nil || q.Len() != 0 {
+		t.Fatalf("empty spool: jobs=%d err=%v", q.Len(), err)
+	}
+	connect, closed, _ := strings.Cut(fixture, "\n")
+	now := time.Now()
+	for _, file := range []struct {
+		name, contents string
+		mtime          time.Time
+	}{
+		{"z.jsonl", connect, now.Add(-time.Hour)},
+		{"a.jsonl", `{"eventid":"cowrie.command.input","session":"test-session","timestamp":"2026-12-26T18:00:00Z","input":"hello"}`, now},
+		{"b.jsonl", closed, now},
+	} {
+		path := filepath.Join(dir, file.name)
+		if err := os.WriteFile(path, []byte(file.contents), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, file.mtime, file.mtime); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := reader.scan(ctx); err != nil || q.Len() != 1 {
+		t.Fatalf("sorted scan: jobs=%d err=%v", q.Len(), err)
+	}
+	job, err := q.Dequeue(ctx)
+	if err != nil || len(job.Events) != 3 || job.Events[0].EventID != "cowrie.session.connect" ||
+		job.Events[1].Input != "hello" || job.Events[2].EventID != "cowrie.session.closed" {
+		t.Fatalf("ordered events: %+v, %v", job.Events, err)
 	}
 }
 
