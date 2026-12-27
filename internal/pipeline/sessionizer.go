@@ -230,6 +230,64 @@ func (s *Sessionizer) ActiveSessions() int {
 	return len(s.sessions)
 }
 
+// SessionizerState is the serializable form of a Sessionizer's open sessions.
+type SessionizerState struct {
+	Seq      uint64        `json:"seq"`
+	Sessions []OpenSession `json:"sessions,omitempty"`
+}
+
+// OpenSession is one session that has not yet been closed.
+type OpenSession struct {
+	SessionID   string        `json:"session_id"`
+	SensorID    string        `json:"sensor_id,omitempty"`
+	Events      []CowrieEvent `json:"events"`
+	PayloadSHAs []string      `json:"payload_shas,omitempty"`
+	TTYLogPath  string        `json:"ttylog_path,omitempty"`
+	LastSeen    time.Time     `json:"last_seen"`
+}
+
+// Snapshot copies the job sequence and open sessions so they can be persisted.
+func (s *Sessionizer) Snapshot() SessionizerState {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	state := SessionizerState{Seq: s.seq}
+	for _, st := range s.sessions {
+		state.Sessions = append(state.Sessions, OpenSession{
+			SessionID:   st.sessionID,
+			SensorID:    st.sensorID,
+			Events:      append([]CowrieEvent(nil), st.events...),
+			PayloadSHAs: append([]string(nil), st.payloadSeq...),
+			TTYLogPath:  st.ttyLogPath,
+			LastSeen:    st.lastSeen,
+		})
+	}
+	sort.Slice(state.Sessions, func(i, j int) bool { return state.Sessions[i].SessionID < state.Sessions[j].SessionID })
+	return state
+}
+
+// Restore replaces the job sequence and open sessions with a previous Snapshot.
+func (s *Sessionizer) Restore(state SessionizerState) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.seq = state.Seq
+	s.sessions = make(map[string]*sessionState, len(state.Sessions))
+	for _, open := range state.Sessions {
+		st := &sessionState{
+			sessionID:  open.SessionID,
+			sensorID:   open.SensorID,
+			events:     append([]CowrieEvent(nil), open.Events...),
+			payloads:   make(map[string]struct{}, len(open.PayloadSHAs)),
+			payloadSeq: append([]string(nil), open.PayloadSHAs...),
+			ttyLogPath: open.TTYLogPath,
+			lastSeen:   open.LastSeen,
+		}
+		for _, sha := range open.PayloadSHAs {
+			st.payloads[sha] = struct{}{}
+		}
+		s.sessions[open.SessionID] = st
+	}
+}
+
 func (s *Sessionizer) buildJobLocked(st *sessionState, trigger JobTrigger) AnalysisJob {
 	s.seq++
 	eventsCopy := make([]CowrieEvent, len(st.events))

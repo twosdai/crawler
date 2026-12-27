@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -63,6 +64,7 @@ type SandboxConfig struct {
 	GhidraImage  string
 	RizinImage   string
 	JadxImage    string
+	YaraImage    string
 	NetworkMode  string
 	MemoryMB     int
 	CPUs         string
@@ -74,9 +76,10 @@ type SandboxConfig struct {
 func DefaultSandboxConfig() SandboxConfig {
 	return SandboxConfig{
 		DockerBinary: "docker",
-		GhidraImage:  "crawler/sandbox-ghidra:latest",
-		RizinImage:   "crawler/sandbox-rizin:latest",
-		JadxImage:    "crawler/sandbox-jadx:latest",
+		GhidraImage:  "crawler/sandbox-ghidra:12.2-1",
+		RizinImage:   "crawler/sandbox-rizin:0.9.1-1",
+		JadxImage:    "crawler/sandbox-jadx:1.5.7-1",
+		YaraImage:    "crawler/sandbox-yara:4.2.3-1",
 		NetworkMode:  "none",
 		MemoryMB:     1024,
 		CPUs:         "2.0",
@@ -105,7 +108,21 @@ func (c SandboxConfig) Validate() error {
 	if strings.TrimSpace(c.GhidraImage) == "" {
 		return errors.New("ghidra image must not be blank")
 	}
+	for _, image := range []string{c.GhidraImage, c.RizinImage, c.JadxImage, c.YaraImage} {
+		if image = strings.TrimSpace(image); image != "" && !isPinnedImage(image) {
+			return fmt.Errorf("sandbox image %q must be pinned by a version tag or digest", image)
+		}
+	}
 	return nil
+}
+
+func isPinnedImage(image string) bool {
+	if strings.Contains(image, "@sha256:") {
+		return true
+	}
+	name := image[strings.LastIndexByte(image, '/')+1:]
+	_, tag, ok := strings.Cut(name, ":")
+	return ok && tag != "" && tag != "latest"
 }
 
 // SandboxResult is returned by an isolated decompilation run.
@@ -117,6 +134,12 @@ type SandboxResult struct {
 // SandboxRunner executes binary decompilation inside an isolated, network-disabled environment.
 type SandboxRunner interface {
 	Decompile(ctx context.Context, format PayloadFormat, filename string, data []byte) (SandboxResult, error)
+}
+
+// YaraScanner is an optional interface implemented by SandboxRunners that can match
+// YARA rules against a payload inside the sandbox.
+type YaraScanner interface {
+	ScanYara(ctx context.Context, filename string, data []byte) ([]string, error)
 }
 
 // SandboxVersioner is an optional interface implemented by SandboxRunners that expose their version
@@ -155,10 +178,11 @@ func (r *DockerSandboxRunner) SandboxVersion() string {
 	if s := strings.TrimSpace(r.cfg.Version); s != "" {
 		return s
 	}
-	return fmt.Sprintf("ghidra=%s;rizin=%s;jadx=%s",
+	return fmt.Sprintf("ghidra=%s;rizin=%s;jadx=%s;yara=%s",
 		strings.TrimSpace(r.cfg.GhidraImage),
 		strings.TrimSpace(r.cfg.RizinImage),
 		strings.TrimSpace(r.cfg.JadxImage),
+		strings.TrimSpace(r.cfg.YaraImage),
 	)
 }
 
@@ -167,6 +191,8 @@ func (r *DockerSandboxRunner) BuildDockerArgs(containerName, inputDir, outputDir
 	args := []string{
 		"run", "--rm",
 		"--name", containerName,
+		"--pull=never",
+		"--user=" + sandboxUser(),
 		"--network=" + r.cfg.NetworkMode,
 		"--read-only",
 		"--cap-drop=ALL",
@@ -174,7 +200,7 @@ func (r *DockerSandboxRunner) BuildDockerArgs(containerName, inputDir, outputDir
 		"--pids-limit=" + strconv.Itoa(r.cfg.PIDsLimit),
 		fmt.Sprintf("--memory=%dm", r.cfg.MemoryMB),
 		"--cpus=" + r.cfg.CPUs,
-		"--tmpfs", "/tmp:rw,noexec,nosuid,size=64m",
+		"--tmpfs", "/tmp:rw,noexec,nosuid,size=256m",
 		"-v", inputDir + ":/input:ro",
 		"-v", outputDir + ":/output:rw",
 		image,
@@ -201,27 +227,89 @@ func (r *DockerSandboxRunner) runContainer(runCtx context.Context, inputDir, out
 	return out, err
 }
 
-// Decompile writes the sample to an ephemeral temp directory and invokes the appropriate sandbox container.
-func (r *DockerSandboxRunner) Decompile(ctx context.Context, format PayloadFormat, filename string, data []byte) (SandboxResult, error) {
+// sandboxUser is the unprivileged uid:gid containers run as. It matches the worker
+// process so the private sample directory stays readable without extra capabilities.
+func sandboxUser() string {
+	if uid := os.Getuid(); uid > 0 {
+		return fmt.Sprintf("%d:%d", uid, os.Getgid())
+	}
+	return fmt.Sprintf("%d:%d", sandboxFallbackID, sandboxFallbackID)
+}
+
+const sandboxFallbackID = 65534
+
+// stageSample writes the sample to an ephemeral input directory next to an empty output directory.
+func stageSample(filename string, data []byte) (inputDir, outputDir, safeName string, cleanup func(), err error) {
 	workDir, err := os.MkdirTemp("", "crawler-sandbox-*")
 	if err != nil {
-		return SandboxResult{}, fmt.Errorf("create sandbox workdir: %w", err)
+		return "", "", "", nil, fmt.Errorf("create sandbox workdir: %w", err)
 	}
-	defer func() { _ = os.RemoveAll(workDir) }()
+	cleanup = func() { _ = os.RemoveAll(workDir) }
+	defer func() {
+		if err != nil {
+			cleanup()
+		}
+	}()
 
-	inputDir := filepath.Join(workDir, "input")
-	outputDir := filepath.Join(workDir, "output")
-	if err := os.MkdirAll(inputDir, 0o700); err != nil {
+	inputDir = filepath.Join(workDir, "input")
+	outputDir = filepath.Join(workDir, "output")
+	safeName = sanitizeSampleFilename(filename)
+	sample := filepath.Join(inputDir, safeName)
+	if err = os.MkdirAll(inputDir, 0o700); err != nil {
+		return
+	}
+	if err = os.MkdirAll(outputDir, 0o700); err != nil {
+		return
+	}
+	if err = os.WriteFile(sample, data, 0o400); err != nil {
+		err = fmt.Errorf("stage sample: %w", err)
+		return
+	}
+	if os.Getuid() == 0 {
+		for _, p := range []string{workDir, inputDir, outputDir, sample} {
+			if err = os.Chown(p, sandboxFallbackID, sandboxFallbackID); err != nil {
+				return
+			}
+		}
+	}
+	return
+}
+
+// ScanYara returns the names of the image's YARA rules that match the sample.
+func (r *DockerSandboxRunner) ScanYara(ctx context.Context, filename string, data []byte) ([]string, error) {
+	if strings.TrimSpace(r.cfg.YaraImage) == "" {
+		return nil, nil
+	}
+	inputDir, outputDir, safeName, cleanup, err := stageSample(filename, data)
+	if err != nil {
+		return nil, err
+	}
+	defer cleanup()
+
+	runCtx, cancel := context.WithTimeout(ctx, r.cfg.Timeout)
+	defer cancel()
+	target := "/input/" + safeName
+	out, err := r.runContainer(runCtx, inputDir, outputDir, r.cfg.YaraImage,
+		[]string{"yara", "/opt/crawler/rules/crawler.yar", target})
+	if err != nil {
+		return nil, fmt.Errorf("yara scan failed: %w", err)
+	}
+	var matches []string
+	for _, line := range strings.Split(string(out), "\n") {
+		if fields := strings.Fields(line); len(fields) == 2 && fields[1] == target {
+			matches = append(matches, fields[0])
+		}
+	}
+	return matches, nil
+}
+
+// Decompile writes the sample to an ephemeral temp directory and invokes the appropriate sandbox container.
+func (r *DockerSandboxRunner) Decompile(ctx context.Context, format PayloadFormat, filename string, data []byte) (SandboxResult, error) {
+	inputDir, outputDir, safeName, cleanup, err := stageSample(filename, data)
+	if err != nil {
 		return SandboxResult{}, err
 	}
-	if err := os.MkdirAll(outputDir, 0o700); err != nil {
-		return SandboxResult{}, err
-	}
-
-	safeName := sanitizeSampleFilename(filename)
-	if err := os.WriteFile(filepath.Join(inputDir, safeName), data, 0o400); err != nil {
-		return SandboxResult{}, fmt.Errorf("stage sample: %w", err)
-	}
+	defer cleanup()
 
 	runCtx, cancel := context.WithTimeout(ctx, r.cfg.Timeout)
 	defer cancel()
@@ -231,19 +319,22 @@ func (r *DockerSandboxRunner) Decompile(ctx context.Context, format PayloadForma
 		ghidraCmd := []string{
 			"analyzeHeadless", "/tmp/ghidra_proj", "sample",
 			"-import", "/input/" + safeName,
+			"-scriptPath", "/opt/crawler/scripts",
 			"-postScript", "ExportDecompiledC.java", "/output/decompiled.c",
 			"-deleteProject",
 		}
 		out, err := r.runContainer(runCtx, inputDir, outputDir, r.cfg.GhidraImage, ghidraCmd)
 		if err == nil {
-			if fileOut, readErr := os.ReadFile(filepath.Join(outputDir, "decompiled.c")); readErr == nil && len(fileOut) > 0 {
+			// analyzeHeadless exits zero even when a script fails.
+			fileOut, readErr := os.ReadFile(filepath.Join(outputDir, "decompiled.c"))
+			if readErr == nil && len(fileOut) > 0 {
 				return SandboxResult{Tool: "ghidra", Output: string(fileOut)}, nil
 			}
-			return SandboxResult{Tool: "ghidra", Output: string(out)}, nil
+			err = fmt.Errorf("no decompiled output: %s", tail(out, 2048))
 		}
 		// Fallback to rizin only if the overall decompilation budget has not expired.
 		if runCtx.Err() == nil && strings.TrimSpace(r.cfg.RizinImage) != "" {
-			rizinCmd := []string{"rizin", "-q", "-c", "aaa;pdc", "/input/" + safeName}
+			rizinCmd := []string{"rizin", "-q", "-e", "scr.color=0", "-c", "aaa;pdf @@F", "/input/" + safeName}
 			rOut, rErr := r.runContainer(runCtx, inputDir, outputDir, r.cfg.RizinImage, rizinCmd)
 			if rErr == nil {
 				return SandboxResult{Tool: "rizin", Output: string(rOut)}, nil
@@ -269,6 +360,10 @@ func (r *DockerSandboxRunner) Decompile(ctx context.Context, format PayloadForma
 	default:
 		return SandboxResult{}, fmt.Errorf("unsupported binary format for container sandbox: %s", format)
 	}
+}
+
+func tail(out []byte, n int) []byte {
+	return out[max(len(out)-n, 0):]
 }
 
 func readDecompiledSources(root string, maxBytes int) (string, error) {
@@ -449,7 +544,15 @@ func (a *StaticAnalyzer) analyze(ctx context.Context, filename string, data []by
 			res.RuleMatches = append(res.RuleMatches, rule.name)
 		}
 	}
-	sort.Strings(res.RuleMatches)
+	if scanner, ok := a.Sandbox.(YaraScanner); ok {
+		matches, err := scanner.ScanYara(ctx, filename, data)
+		if err != nil {
+			res.Warnings = append(res.Warnings, err.Error())
+		}
+		res.RuleMatches = append(res.RuleMatches, matches...)
+	}
+	slices.Sort(res.RuleMatches)
+	res.RuleMatches = slices.Compact(res.RuleMatches)
 	res.IOCs = ExtractIOCs(corpusText)
 
 	return res, nil

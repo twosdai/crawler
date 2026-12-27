@@ -1,0 +1,5 @@
+#!/bin/sh
+# analyzeHeadless requires the project directory to exist.
+set -eu
+mkdir -p "$1" "$HOME"
+exec /opt/ghidra/support/analyzeHeadless "$@"

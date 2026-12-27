@@ -1,6 +1,6 @@
 TOFU_DIR := infra/tofu
 
-.PHONY: lint test build tofu-fmt tofu-validate tofu-test ansible-lint check
+.PHONY: lint test build tofu-fmt tofu-validate tofu-test ansible-lint check sandbox-images test-sandbox
 
 lint:
 	golangci-lint run ./...
@@ -10,6 +10,20 @@ test:
 
 build:
 	go build ./...
+
+# Tags must match DefaultSandboxConfig; bump the suffix when sandbox/ changes.
+SANDBOX_BUILD := docker build --platform linux/amd64
+SANDBOX_FIXTURES := $(CURDIR)/bin/sandbox-fixtures
+
+sandbox-images:
+	$(SANDBOX_BUILD) --target ghidra -t crawler/sandbox-ghidra:12.2-1 sandbox
+	$(SANDBOX_BUILD) --target rizin -t crawler/sandbox-rizin:0.9.1-1 sandbox
+	$(SANDBOX_BUILD) --target jadx -t crawler/sandbox-jadx:1.5.7-1 sandbox
+	$(SANDBOX_BUILD) --target yara -t crawler/sandbox-yara:4.2.3-1 sandbox
+	$(SANDBOX_BUILD) --target fixtures --output type=local,dest=$(SANDBOX_FIXTURES) sandbox
+
+test-sandbox: sandbox-images
+	CRAWLER_SANDBOX_FIXTURES=$(SANDBOX_FIXTURES) go test -count=1 -v -run 'RealSandbox' ./internal/pipeline ./cmd/worker
 
 tofu-fmt:
 	tofu fmt -check -recursive $(TOFU_DIR)

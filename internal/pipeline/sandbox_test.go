@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -74,12 +75,12 @@ func TestDockerSandboxRunnerIsolationAndFallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Analyze: %v", err)
 	}
-	if len(calls) != 2 {
-		t.Fatalf("expected 2 sandbox calls (ghidra + rizin fallback), got %d", len(calls))
+	if len(calls) != 3 {
+		t.Fatalf("expected 3 sandbox calls (ghidra, rizin fallback, yara), got %d", len(calls))
 	}
 	for i, c := range calls {
 		joined := strings.Join(c, " ")
-		for _, required := range []string{"--network=none", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges"} {
+		for _, required := range []string{"--network=none", "--pull=never", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges"} {
 			if !strings.Contains(joined, required) {
 				t.Errorf("call %d missing %s: %s", i, required, joined)
 			}
@@ -164,5 +165,42 @@ func TestDockerSandboxRunnerKillsContainerOnTimeout(t *testing.T) {
 	}
 	if runCount != 1 {
 		t.Fatalf("expected fallback to be skipped after timeout, got %d container runs", runCount)
+	}
+}
+
+func TestSandboxConfigRequiresPinnedImages(t *testing.T) {
+	if err := DefaultSandboxConfig().Validate(); err != nil {
+		t.Fatalf("default config: %v", err)
+	}
+	for _, image := range []string{"crawler/x", "crawler/x:latest", "localhost:5000/x"} {
+		cfg := DefaultSandboxConfig()
+		cfg.YaraImage = image
+		if err := cfg.Validate(); err == nil {
+			t.Errorf("image %q accepted", image)
+		}
+	}
+	cfg := DefaultSandboxConfig()
+	cfg.RizinImage = "crawler/x@sha256:" + strings.Repeat("a", 64)
+	if err := cfg.Validate(); err != nil {
+		t.Errorf("digest reference rejected: %v", err)
+	}
+}
+
+func TestStaticAnalyzerMergesYaraMatches(t *testing.T) {
+	execFn := func(_ context.Context, _ string, args ...string) ([]byte, error) {
+		target := args[len(args)-1]
+		return []byte("warning: slow rule\ncryptominer_stratum " + target + "\nimage_only_rule " + target + "\n"), nil
+	}
+	runner, err := NewDockerSandboxRunner(DefaultSandboxConfig(), execFn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := (&StaticAnalyzer{Sandbox: runner}).Analyze(context.Background(), "m.sh", []byte("xmrig\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"cryptominer_stratum", "image_only_rule"}
+	if !slices.Equal(res.RuleMatches, want) {
+		t.Errorf("RuleMatches = %v, want %v", res.RuleMatches, want)
 	}
 }

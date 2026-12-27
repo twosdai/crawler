@@ -27,6 +27,7 @@ import (
 
 type options struct {
 	cowrie, spoolDir, keyFile, sensor, region, metricsAddr string
+	stateFile                                              string
 	interval                                               time.Duration
 	once                                                   bool
 }
@@ -59,6 +60,7 @@ func sameFile(a, b fs.FileInfo) bool {
 func main() {
 	var opts options
 	flag.StringVar(&opts.cowrie, "cowrie", "", "path to a Cowrie JSONL file")
+	flag.StringVar(&opts.stateFile, "state-file", "", "checkpoint file for -cowrie with -once=false (default <cowrie>.sessionizer-state)")
 	flag.StringVar(&opts.spoolDir, "spool-dir", "", "shipper local object store or directory of Cowrie JSONL files")
 	flag.StringVar(&opts.keyFile, "key-file", "", "path to the shipper's hex encryption key (or set CRAWLER_SHIPPER_KEY_HEX)")
 	flag.StringVar(&opts.sensor, "sensor", "", "override the sensor identifier")
@@ -147,6 +149,13 @@ type spoolReader struct {
 	cowrieHandle *os.File
 	cowrieFile   fs.FileInfo
 	cowrieOffset int64
+	restored     bool
+	saved        fileCheckpoint
+}
+
+type fileCheckpoint struct {
+	id     fileID
+	offset int64
 }
 
 func (s *spoolReader) Close() error {
@@ -163,7 +172,7 @@ func (s *spoolReader) Close() error {
 func (s *spoolReader) scan(ctx context.Context) error {
 	if s.opts.cowrie != "" {
 		if !s.opts.once {
-			return s.ingestAppended(ctx)
+			return s.follow(ctx)
 		}
 		return s.ingest(ctx, s.opts.cowrie, shipper.ObjectMetadata{})
 	}
@@ -371,6 +380,20 @@ func (s *spoolReader) readFromOpenFile(ctx context.Context, f *os.File, path str
 		}
 	}
 	return offset + int64(complete), nil
+}
+
+// follow ingests newly appended Cowrie lines and checkpoints the progress.
+func (s *spoolReader) follow(ctx context.Context) error {
+	if !s.restored {
+		if err := s.restoreState(); err != nil {
+			return err
+		}
+		s.restored = true
+	}
+	if err := s.ingestAppended(ctx); err != nil {
+		return err
+	}
+	return s.saveState()
 }
 
 func (s *spoolReader) ingestAppended(ctx context.Context) error {
