@@ -33,9 +33,14 @@
       ansible.builtin.copy:
         dest: "/etc/crawler/{{ common_app_name }}.env"
         mode: '0600'
-        content: >-
-          {{ (crawler_go_environment | default({})).get(common_app_name, '')
-             ~ ('\n' ~ common_app_extra_environment if common_app_extra_environment | default('') else '') }}
+        content: |-
+          {% set base = (crawler_go_environment | default({})).get(common_app_name, '') %}
+          {% if common_app_extra_environment | default('') %}
+          {{ base }}
+          {{ common_app_extra_environment }}
+          {%- else %}
+          {{ base }}
+          {%- endif %}
       no_log: true
       diff: false
       register: common_app_environment
