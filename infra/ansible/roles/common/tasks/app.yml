@@ -2,6 +2,16 @@
 - name: Provision the Go application when its controller binary is supplied
   when: common_app_name in (crawler_go_binaries | default({})).get(arch, {})
   block:
+    - name: Validate the Go application arguments and state directory
+      ansible.builtin.assert:
+        that:
+          - common_app_args | default([]) is sequence
+          - common_app_args | default([]) is not string
+          - common_app_args | default([]) is not mapping
+          - common_app_args | default([]) | reject('string') | list | length == 0
+          - common_app_state_directory | default('crawler-' ~ common_app_name) is match('^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*(/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*)*$')
+        fail_msg: Supply a list of string arguments and a simple relative state directory without traversal.
+
     - name: Install the Go application executable
       ansible.builtin.copy:
         src: "{{ crawler_go_binaries[arch][common_app_name] }}"

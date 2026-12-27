@@ -4,11 +4,26 @@ Requires=wg-quick@wg0.service
 After=network-online.target wg-quick@wg0.service {{ common_app_after | default('') }}
 
 [Service]
-ExecStart=/usr/local/bin/crawler-{{ common_app_name }}
+{% set state_directory = common_app_state_directory | default('crawler-' ~ common_app_name) %}
+ExecStart=:/usr/local/bin/crawler-{{ common_app_name }}{% for arg in common_app_args | default([]) %} {{ arg | replace('%', '%%') | to_json(ensure_ascii=false) }}{% endfor +%}
 EnvironmentFile=/etc/crawler/{{ common_app_name }}.env
 DynamicUser=yes
-StateDirectory=crawler-{{ common_app_name }}
-WorkingDirectory=/var/lib/crawler-{{ common_app_name }}
+StateDirectory={{ state_directory }}
+WorkingDirectory=%S/{{ state_directory }}
+{% if common_app_supplementary_groups | default([]) %}
+SupplementaryGroups={{ common_app_supplementary_groups | join(' ') }}
+{% endif %}
+{% for path in common_app_read_only_paths | default([]) %}
+ReadOnlyPaths={{ path | replace('%', '%%') | to_json(ensure_ascii=false) }}
+{% endfor %}
+{% for path in common_app_read_write_paths | default([]) %}
+ReadWritePaths={{ path | replace('%', '%%') | to_json(ensure_ascii=false) }}
+{% endfor %}
+{% if common_app_shared_tmp | default(false) %}
+RuntimeDirectory=crawler-{{ common_app_name }}
+RuntimeDirectoryMode=0700
+Environment=TMPDIR=%t/crawler-{{ common_app_name }}
+{% endif %}
 Restart=on-failure
 NoNewPrivileges=yes
 ProtectSystem=strict

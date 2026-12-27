@@ -1,7 +1,7 @@
 ---
-- name: Provision the Hive
-  ansible.builtin.import_playbook: tpot-hive.yml
 - name: Provision the platform
   ansible.builtin.import_playbook: platform.yml
+- name: Provision the Hive
+  ansible.builtin.import_playbook: tpot-hive.yml
 - name: Provision the distributed sensors
   ansible.builtin.import_playbook: tpot-sensor.yml

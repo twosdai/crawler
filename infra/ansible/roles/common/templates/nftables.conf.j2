@@ -12,6 +12,10 @@ table inet crawler {
     iifname "wg0" ip saddr {{ crawler_admin_peer.wg_ip }} ip saddr { {{ crawler_admin_cidrs | join(', ') }} } tcp dport 22 accept
 {% endif %}
     iifname "wg0" ip saddr { {{ crawler_platform_wg_ip }}, {{ crawler_admin_peer.wg_ip }} } tcp dport { 8088, 9100 } accept
+{% set app_metrics_port = {'hive': 9102, 'worker': 9103, 'sensor': 9104}.get(crawler_role) %}
+{% if app_metrics_port %}
+    iifname "wg0" ip saddr {{ crawler_platform_wg_ip }} tcp dport {{ app_metrics_port }} accept
+{% endif %}
 {% if crawler_role == 'platform' %}
     iifname "wg0" tcp dport { 3100, 8080 } accept
     iifname "wg0" ip saddr {{ crawler_admin_peer.wg_ip }} tcp dport { 3000, 9090 } accept

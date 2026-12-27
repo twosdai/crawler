@@ -25,3 +25,14 @@
     tasks_from: app
   vars:
     common_app_name: worker
+    common_app_after: docker.service
+    common_app_supplementary_groups: [docker]
+    common_app_shared_tmp: true
+    common_app_args: "{{ ['-once=false', '-sandbox', '-metrics-addr=' ~ wg_ip ~ ':9103'] + common_worker_input_args }}"
+    common_app_read_only_paths: "{{ common_worker_input_paths }}"
+    common_worker_input_args: >-
+      {{ (['-artifacts=' ~ crawler_worker_artifacts_dir] if crawler_worker_artifacts_dir is defined else [])
+         + (['-tty-dir=' ~ crawler_worker_tty_dir] if crawler_worker_tty_dir is defined else []) }}
+    common_worker_input_paths: >-
+      {{ ([crawler_worker_artifacts_dir] if crawler_worker_artifacts_dir is defined else [])
+         + ([crawler_worker_tty_dir] if crawler_worker_tty_dir is defined else []) }}
