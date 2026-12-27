@@ -297,7 +297,7 @@ func TestAskInputBounded(t *testing.T) {
 		functions []storage.Function
 		selected  *storage.Function
 	}{{functions, &functions[0]}, {functions, nil}, {nil, nil}} {
-		input, err := buildAskInput("q", payload, c.functions, c.selected, selection{Lines: "900", Code: functions[0].Code[:maxSelection]})
+		input, _, err := buildAskInput("q", payload, c.functions, c.selected, selection{Lines: "900", Code: functions[0].Code[:maxSelection]})
 		if err != nil || len(input) > maxContextBytes {
 			t.Fatalf("len = %d, %v", len(input), err)
 		}

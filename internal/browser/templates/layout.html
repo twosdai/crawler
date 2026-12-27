@@ -63,5 +63,5 @@ body:has(#selection-bar:not([hidden])) { padding-bottom: 14em; }
 <textarea name="question" rows="3" maxlength="1000" required placeholder="What does this do?">{{.Question}}</textarea>
 <button>Ask</button> <small>model: {{.Model}}</small>
 </form>{{if .Code}}<script src="/static/select.js" defer></script>{{end}}{{else}}<p>AI questions are not configured.</p>{{end}}
-<div id="answer">{{if .Error}}<p class="error">{{.Error}}</p>{{end}}{{if .Answer}}{{if .SelectedCode}}<p>About the selection{{if .SelectedLines}} (lines {{.SelectedLines}}){{end}}:</p><blockquote><pre>{{.SelectedCode}}</pre></blockquote>{{end}}<div class="answer">{{.Answer}}</div>{{end}}</div>
+<div id="answer">{{if .Error}}<p class="error">{{.Error}}</p>{{end}}{{if .Answer}}{{if .Quoted.Code}}<p>About the selection{{if .Quoted.Lines}} (lines {{.Quoted.Lines}}){{end}}:</p><blockquote><pre>{{.Quoted.Code}}</pre></blockquote>{{end}}<div class="answer">{{.Answer}}</div>{{end}}</div>
 {{end}}

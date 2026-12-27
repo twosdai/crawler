@@ -38,7 +38,7 @@ type selection struct {
 }
 
 func parseSelection(code, lines string) selection {
-	code = strings.ReplaceAll(code, "\r\n", "\n")
+	code = strings.ToValidUTF8(strings.ReplaceAll(code, "\r\n", "\n"), "\uFFFD")
 	if strings.TrimSpace(code) == "" {
 		return selection{}
 	}

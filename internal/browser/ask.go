@@ -49,7 +49,8 @@ type askInput struct {
 
 // buildAskInput describes the selected function, or the whole binary when
 // selected is nil, and any highlighted snippet, in at most maxContextBytes of JSON.
-func buildAskInput(question string, p *storage.PayloadDetail, functions []storage.Function, selected *storage.Function, chosen selection) ([]byte, error) {
+// It also returns the part of the snippet that fit.
+func buildAskInput(question string, p *storage.PayloadDetail, functions []storage.Function, selected *storage.Function, chosen selection) ([]byte, selection, error) {
 	input := askInput{Question: question, Untrusted: askData{SHA256: p.SHA256, FileType: p.FileType, YARAHits: first(p.YARAHits, 30)}}
 	data := &input.Untrusted
 	if chosen.Code != "" {
@@ -74,7 +75,11 @@ func buildAskInput(question string, p *storage.PayloadDetail, functions []storag
 	for {
 		encoded, err := json.Marshal(input)
 		if err != nil || len(encoded) <= maxContextBytes {
-			return encoded, err
+			var sent selection
+			if data.Selection != nil {
+				sent = *data.Selection
+			}
+			return encoded, sent, err
 		}
 		switch {
 		case len(data.Functions) > 1:
@@ -88,7 +93,8 @@ func buildAskInput(question string, p *storage.PayloadDetail, functions []storag
 		case data.Selection != nil && data.Selection.Code != "":
 			data.Selection.Code = truncate(data.Selection.Code, len(data.Selection.Code)*3/4)
 		default:
-			return json.Marshal(askInput{Question: question, Untrusted: askData{SHA256: p.SHA256, FileType: p.FileType}})
+			encoded, err = json.Marshal(askInput{Question: question, Untrusted: askData{SHA256: p.SHA256, FileType: p.FileType}})
+			return encoded, selection{}, err
 		}
 	}
 }

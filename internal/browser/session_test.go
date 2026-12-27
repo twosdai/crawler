@@ -108,8 +108,27 @@ func TestContextFollowsSelection(t *testing.T) {
 	code := "void big()\n" + strings.Repeat("filler();\n", 3000) + "needle();\n"
 	function := storage.Function{Name: "big", Code: code}
 	payload := &storage.PayloadDetail{Payload: storage.Payload{SHA256: sha}}
-	input, err := buildAskInput("q", payload, []storage.Function{function}, &function, selection{Lines: "3002", Code: "x"})
+	input, _, err := buildAskInput("q", payload, []storage.Function{function}, &function, selection{Lines: "3002", Code: "x"})
 	if err != nil || len(input) > maxContextBytes || !strings.Contains(string(input), "needle") {
 		t.Fatalf("input lost the selection's context: %d, %v", len(input), err)
+	}
+}
+
+func TestQuoteMatchesSentSelection(t *testing.T) {
+	asker := &fakeAsker{}
+	h := newHarness(t, fakeStore{functions: testFunctions}, asker)
+	h.signIn(t)
+	code := strings.Repeat("<", maxSelection)
+	body := h.do("POST", "/payload/"+sha+"/ask", url.Values{"name": {"main"}, "question": {"q"}, "selected_code": {code}}).Body.String()
+	var input askInput
+	if err := json.Unmarshal(asker.input, &input); err != nil {
+		t.Fatal(err)
+	}
+	sent := input.Untrusted.Selection.Code
+	if len(sent) >= len(code) {
+		t.Fatalf("selection was not truncated: %d", len(sent))
+	}
+	if !strings.Contains(body, "<blockquote><pre>"+strings.Repeat("&lt;", len(sent))+"</pre>") {
+		t.Fatal("quote differs from what the model received")
 	}
 }

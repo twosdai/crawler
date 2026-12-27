@@ -90,6 +90,7 @@ type page struct {
 	Archive                        []archiveFile
 	File                           string
 	SelectedCode, SelectedLines    string
+	Quoted                         selection
 	Callees, Callers               []link
 }
 
@@ -415,7 +416,7 @@ func (s *server) ask(w http.ResponseWriter, r *http.Request) {
 		if data.File != "" {
 			payload.DecompiledSummary = data.listing()
 		}
-		if input, err = buildAskInput(data.Question, &payload, data.Functions, data.Selected, chosen); err == nil {
+		if input, data.Quoted, err = buildAskInput(data.Question, &payload, data.Functions, data.Selected, chosen); err == nil {
 			data.Answer, err = s.Asker.CompleteText(r.Context(), askInstructions, input, maxAnswerTokens)
 		}
 		if errors.Is(err, pipeline.ErrTokenBudget) {
