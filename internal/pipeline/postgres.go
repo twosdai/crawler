@@ -178,6 +178,14 @@ func (q *PostgresJobQueue) Finish(ctx context.Context, jobID string, jobErr erro
 	if jobErr != nil {
 		status = "failed"
 	}
+	return q.updateProcessingStatus(ctx, jobID, status)
+}
+
+func (q *PostgresJobQueue) Requeue(ctx context.Context, jobID string) error {
+	return q.updateProcessingStatus(ctx, jobID, "pending")
+}
+
+func (q *PostgresJobQueue) updateProcessingStatus(ctx context.Context, jobID, status string) error {
 	result, err := q.db.ExecContext(ctx, `
 		UPDATE pipeline_jobs SET status = $2, updated_at = now() WHERE job_id = $1 AND status = 'processing'`, jobID, status)
 	if err != nil {

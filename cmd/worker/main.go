@@ -183,7 +183,15 @@ func process(ctx context.Context, orch *pipeline.Orchestrator, writer storage.Wr
 	return report, writer.SaveAttackReport(ctx, record)
 }
 
-func runQueue(ctx context.Context, orch *pipeline.Orchestrator, queue *pipeline.PostgresJobQueue, writer storage.Writer, once bool) error {
+type workerQueue interface {
+	Dequeue(context.Context) (pipeline.AnalysisJob, error)
+	TryDequeue(context.Context) (pipeline.AnalysisJob, bool, error)
+	PendingDepth(context.Context) (int64, error)
+	Finish(context.Context, string, error) error
+	Requeue(context.Context, string) error
+}
+
+func runQueue(ctx context.Context, orch *pipeline.Orchestrator, queue workerQueue, writer storage.Writer, once bool) error {
 	var failures int
 	orch.UpdateQueueDepth(ctx, queue)
 	for {
@@ -208,6 +216,15 @@ func runQueue(ctx context.Context, orch *pipeline.Orchestrator, queue *pipeline.
 		orch.UpdateQueueDepth(ctx, queue)
 		_, jobErr := process(ctx, orch, writer, job)
 		finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		if jobErr != nil && ctx.Err() != nil {
+			err = queue.Requeue(finishCtx, job.JobID)
+			cancel()
+			if err != nil {
+				orch.Logger.Error("requeue interrupted job failed", "job_id", job.JobID, "error", err)
+				return fmt.Errorf("requeue job %s: %w", job.JobID, errors.Join(jobErr, err))
+			}
+			return ctx.Err()
+		}
 		err = queue.Finish(finishCtx, job.JobID, jobErr)
 		cancel()
 		if err != nil {
