@@ -1,6 +1,8 @@
 package pipeline
 
 import (
+	"bytes"
+	"encoding/json"
 	"net/netip"
 	"net/url"
 	"regexp"
@@ -16,6 +18,60 @@ type IOCSet struct {
 	Wallets     []string `json:"wallets,omitempty"`
 	Persistence []string `json:"persistence,omitempty"`
 	Hashes      []string `json:"hashes,omitempty"`
+}
+
+func (s *IOCSet) UnmarshalJSON(data []byte) error {
+	if !bytes.HasPrefix(bytes.TrimSpace(data), []byte{'['}) {
+		type structuredIOCs IOCSet
+		return json.Unmarshal(data, (*structuredIOCs)(s))
+	}
+
+	var entries []json.RawMessage
+	if err := json.Unmarshal(data, &entries); err != nil {
+		return err
+	}
+	var typed IOCSet
+	sets := make([]IOCSet, 0, len(entries)+1)
+	for _, entry := range entries {
+		if bytes.HasPrefix(entry, []byte{'"'}) {
+			var value string
+			if json.Unmarshal(entry, &value) == nil {
+				if addr, err := netip.ParseAddr(strings.TrimSpace(value)); err == nil && isInterestingIP(addr) {
+					typed.IPs = append(typed.IPs, addr.String())
+				} else {
+					sets = append(sets, ExtractIOCs(value))
+				}
+			}
+			continue
+		}
+		var indicator struct {
+			Type  string `json:"type"`
+			Value string `json:"value"`
+		}
+		if json.Unmarshal(entry, &indicator) != nil {
+			continue
+		}
+		value := strings.TrimSpace(indicator.Value)
+		if value == "" {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(indicator.Type)) {
+		case "ip":
+			typed.IPs = append(typed.IPs, value)
+		case "domain":
+			typed.Domains = append(typed.Domains, value)
+		case "url":
+			typed.URLs = append(typed.URLs, value)
+		case "wallet":
+			typed.Wallets = append(typed.Wallets, value)
+		case "persistence":
+			typed.Persistence = append(typed.Persistence, value)
+		case "hash":
+			typed.Hashes = append(typed.Hashes, value)
+		}
+	}
+	*s = MergeIOCs(append(sets, typed)...)
+	return nil
 }
 
 var (

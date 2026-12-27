@@ -5,12 +5,58 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 	"unicode/utf8"
 )
+
+func TestAIAnalysisIOCUnmarshalJSON(t *testing.T) {
+	const hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	for _, tc := range []struct {
+		name    string
+		input   string
+		want    IOCSet
+		wantErr bool
+	}{
+		{
+			name:  "object",
+			input: `{"ips":["203.0.113.2"],"domains":["example.invalid"],"urls":["https://example.invalid/a"],"hashes":["` + hash + `"]}`,
+			want: IOCSet{
+				IPs: []string{"203.0.113.2"}, Domains: []string{"example.invalid"},
+				URLs: []string{"https://example.invalid/a"}, Hashes: []string{hash},
+			},
+		},
+		{name: "empty array", input: `[]`},
+		{
+			name:  "strings",
+			input: `["2001:db8::1","203.0.113.2","https://example.invalid/a","example.org","` + hash + `","no indicators","203.0.113.2"]`,
+			want: IOCSet{
+				IPs: []string{"2001:db8::1", "203.0.113.2"}, Domains: []string{"example.invalid", "example.org"},
+				URLs: []string{"https://example.invalid/a"}, Hashes: []string{hash},
+			},
+		},
+		{
+			name:  "typed entries",
+			input: `[{"type":"DOMAIN","value":" example.invalid "},{"type":"persistence","value":"crontab"},{"type":"unknown","value":"ignored"},42,null,"203.0.113.2"]`,
+			want:  IOCSet{IPs: []string{"203.0.113.2"}, Domains: []string{"example.invalid"}, Persistence: []string{"crontab"}},
+		},
+		{name: "invalid primitive", input: `42`, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var result AIAnalysisResult
+			err := json.Unmarshal([]byte(`{"iocs":`+tc.input+`}`), &result)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("json.Unmarshal error = %v, want error: %t", err, tc.wantErr)
+			}
+			if err == nil && !reflect.DeepEqual(result.IOCs, tc.want) {
+				t.Errorf("IOCs = %+v, want %+v", result.IOCs, tc.want)
+			}
+		})
+	}
+}
 
 func TestSuggestedRuleUnmarshalJSON(t *testing.T) {
 	for _, tc := range []struct {
