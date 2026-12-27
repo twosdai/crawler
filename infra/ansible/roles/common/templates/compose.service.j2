@@ -1,6 +1,7 @@
 [Unit]
 Description=Crawler {{ common_compose_name }} containers
-Requires=docker.service wg-quick@wg0.service nftables.service
+Requires=docker.service nftables.service
+Wants=wg-quick@wg0.service
 After=docker.service wg-quick@wg0.service nftables.service
 {% if common_compose_mount is defined %}
 RequiresMountsFor={{ common_compose_mount }}
