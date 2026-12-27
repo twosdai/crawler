@@ -134,16 +134,35 @@ type OrchestratorStats struct {
 
 // Orchestrator wires replay, deduplication, isolated static analysis, and AI analysis.
 type Orchestrator struct {
-	Replayer  CowrieReplayer
-	Dedup     DedupStore
-	Static    *StaticAnalyzer
-	AI        AIProvider
-	Artifacts ArtifactLoader
-	TTY       TTYLoader
-	Logger    *slog.Logger
-	Metrics   *observability.Registry
-	Stats     OrchestratorStats
-	now       func() time.Time
+	Replayer       CowrieReplayer
+	Dedup          DedupStore
+	Static         *StaticAnalyzer
+	AI             AIProvider
+	Artifacts      ArtifactLoader
+	TTY            TTYLoader
+	Logger         *slog.Logger
+	Metrics        *observability.Registry
+	ModelVersion   string
+	SandboxVersion string
+	Stats          OrchestratorStats
+	now            func() time.Time
+}
+
+func (o *Orchestrator) analysisVersion() AnalysisVersion {
+	modelVersion := strings.TrimSpace(o.ModelVersion)
+	if modelVersion == "" {
+		if mv, ok := o.AI.(ModelVersioner); ok {
+			modelVersion = strings.TrimSpace(mv.ModelVersion())
+		}
+	}
+	sandboxVersion := strings.TrimSpace(o.SandboxVersion)
+	if sandboxVersion == "" {
+		sandboxVersion = o.Static.SandboxVersion()
+	}
+	return AnalysisVersion{
+		ModelVersion:   modelVersion,
+		SandboxVersion: sandboxVersion,
+	}
 }
 
 // NewOrchestrator creates an Orchestrator with sensible defaults for optional dependencies.
@@ -204,15 +223,16 @@ func (o *Orchestrator) ProcessJob(ctx context.Context, job AnalysisJob) (Pipelin
 
 	payloadSHAs := collectPayloadSHAs(job.PayloadSHAs, timeline.DroppedFiles)
 	dedupKey := SessionDedupKey(timeline.Commands, payloadSHAs)
+	version := o.analysisVersion()
 
-	// 3. Static analysis & decompilation per unique payload SHA-256 (deduplicated by SHA-256).
+	// 3. Static analysis & decompilation per unique payload SHA-256 (deduplicated by SHA-256 and sandbox version).
 	var payloadResults []StaticAnalysisResult
 	var observeDecompilation func(string, time.Duration, error)
 	if o.Metrics != nil {
 		observeDecompilation = o.Metrics.ObserveDecompilation
 	}
 	for _, sha := range payloadSHAs {
-		cached, found, err := o.Dedup.LookupPayload(ctx, sha)
+		cached, found, err := o.Dedup.LookupPayload(ctx, sha, version.SandboxVersion)
 		if err != nil {
 			return PipelineReport{}, fmt.Errorf("lookup payload %s: %w", sha, err)
 		}
@@ -222,7 +242,7 @@ func (o *Orchestrator) ProcessJob(ctx context.Context, job AnalysisJob) (Pipelin
 		if found {
 			var res StaticAnalysisResult
 			if err := json.Unmarshal(cached.AnalysisJSON, &res); err == nil {
-				_ = o.Dedup.LinkPayloadSession(ctx, sha, timeline.SessionID)
+				_ = o.Dedup.LinkPayloadSession(ctx, sha, version.SandboxVersion, timeline.SessionID)
 				payloadResults = append(payloadResults, res)
 				o.Stats.PayloadCacheHits.Add(1)
 				continue
@@ -249,6 +269,7 @@ func (o *Orchestrator) ProcessJob(ctx context.Context, job AnalysisJob) (Pipelin
 		if err == nil {
 			_ = o.Dedup.StorePayload(ctx, CachedPayloadAnalysis{
 				SHA256:         res.SHA256,
+				SandboxVersion: version.SandboxVersion,
 				SeenInSessions: []string{timeline.SessionID},
 				AnalysisJSON:   rawJSON,
 			})
@@ -279,7 +300,7 @@ func (o *Orchestrator) ProcessJob(ctx context.Context, job AnalysisJob) (Pipelin
 	}
 
 	if len(timeline.Commands) > 0 {
-		cachedSess, found, err := o.Dedup.LookupSession(ctx, dedupKey)
+		cachedSess, found, err := o.Dedup.LookupSession(ctx, dedupKey, version)
 		if err != nil {
 			return PipelineReport{}, fmt.Errorf("lookup session dedup: %w", err)
 		}
@@ -289,7 +310,7 @@ func (o *Orchestrator) ProcessJob(ctx context.Context, job AnalysisJob) (Pipelin
 		if found {
 			var priorAI AIAnalysisResult
 			if err := json.Unmarshal(cachedSess.AnalysisJSON, &priorAI); err == nil {
-				_ = o.Dedup.LinkSession(ctx, dedupKey, timeline.SessionID)
+				_ = o.Dedup.LinkSession(ctx, dedupKey, version, timeline.SessionID)
 				report.Deduplicated = true
 				report.ReusedFromSessionID = cachedSess.CanonicalSessionID
 				report.AIAnalysis = &priorAI
@@ -335,6 +356,8 @@ func (o *Orchestrator) ProcessJob(ctx context.Context, job AnalysisJob) (Pipelin
 				CanonicalSessionID: timeline.SessionID,
 				LinkedSessions:     []string{timeline.SessionID},
 				PayloadSHAs:        payloadSHAs,
+				ModelVersion:       version.ModelVersion,
+				SandboxVersion:     version.SandboxVersion,
 				AnalysisJSON:       aiJSON,
 			})
 		}

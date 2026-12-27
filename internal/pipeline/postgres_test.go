@@ -43,7 +43,8 @@ func TestPostgresPipeline(t *testing.T) {
 		t.Fatalf("empty queue: %v", err)
 	}
 	dedup := NewPostgresDedupStore(workerDB)
-	if _, found, err := dedup.LookupSession(ctx, sha256.Sum256(nil)); err != nil || found {
+	defaultVersion := AnalysisVersion{ModelVersion: "mock-deterministic-v1", SandboxVersion: "static-only"}
+	if _, found, err := dedup.LookupSession(ctx, sha256.Sum256(nil), defaultVersion); err != nil || found {
 		t.Fatalf("empty dedup store: found=%v, err=%v", found, err)
 	}
 	if err := dedup.StoreSession(ctx, sha256.Sum256(nil), CachedSessionAnalysis{AnalysisJSON: []byte("not JSON")}); err == nil {
@@ -119,14 +120,20 @@ func TestPostgresPipeline(t *testing.T) {
 	if ai.Calls() != 1 {
 		t.Fatalf("wanted one AI invocation; got %d", ai.Calls())
 	}
-	cached, found, err := NewPostgresDedupStore(producerDB).LookupSession(ctx, hash)
+	cached, found, err := NewPostgresDedupStore(producerDB).LookupSession(ctx, hash, defaultVersion)
 	if err != nil || !found || len(cached.LinkedSessions) != 2 {
 		t.Fatalf("shared session links: %+v, %v", cached, err)
 	}
+	if _, found, err := NewPostgresDedupStore(producerDB).LookupSession(ctx, hash, AnalysisVersion{ModelVersion: "model-v2", SandboxVersion: defaultVersion.SandboxVersion}); err != nil || found {
+		t.Fatalf("changed model version should miss dedup: found=%v, err=%v", found, err)
+	}
 	payloadSHA := jobs[0].PayloadSHAs[0]
-	payload, found, err := dedup.LookupPayload(ctx, strings.ToUpper(payloadSHA))
+	payload, found, err := dedup.LookupPayload(ctx, strings.ToUpper(payloadSHA), defaultVersion.SandboxVersion)
 	if err != nil || !found || len(payload.SeenInSessions) != 2 {
 		t.Fatalf("shared payload links: %+v, %v", payload, err)
+	}
+	if _, found, err := dedup.LookupPayload(ctx, strings.ToUpper(payloadSHA), "ghidra-11.2"); err != nil || found {
+		t.Fatalf("changed sandbox version should miss payload dedup: found=%v, err=%v", found, err)
 	}
 
 	handler := api.NewHandlerWithConfig(api.Config{
@@ -148,5 +155,86 @@ func TestPostgresPipeline(t *testing.T) {
 		if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), tc.want) {
 			t.Errorf("%s: got %d %s; want %q", tc.path, response.Code, response.Body.String(), tc.want)
 		}
+	}
+}
+
+func TestPostgresJobQueueCrashRecovery(t *testing.T) {
+	dsn := os.Getenv("CRAWLER_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("set CRAWLER_TEST_DATABASE_URL to an empty TimescaleDB database")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	db, err := storage.OpenPostgres(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+
+	lease := 120 * time.Millisecond
+	worker1 := NewPostgresJobQueueWithConfig(db, PostgresJobQueueConfig{LeaseTimeout: lease, MaxAttempts: 3})
+	worker2 := NewPostgresJobQueueWithConfig(db, PostgresJobQueueConfig{LeaseTimeout: lease, MaxAttempts: 3})
+
+	jobID := "crash-recovery-" + time.Now().UTC().Format("150405.000000000")
+	if err := worker1.Enqueue(ctx, AnalysisJob{JobID: jobID, SessionID: "sess-crash"}); err != nil {
+		t.Fatal(err)
+	}
+
+	claimed, found, err := worker1.TryDequeue(ctx)
+	if err != nil || !found || claimed.JobID != jobID {
+		t.Fatalf("worker1 dequeue: job=%q found=%v err=%v", claimed.JobID, found, err)
+	}
+
+	// While worker1's lease is active, worker2 cannot steal the job.
+	if _, found, err := worker2.TryDequeue(ctx); err != nil || found {
+		t.Fatalf("worker2 stole active job: found=%v err=%v", found, err)
+	}
+
+	// Simulate worker1 hard crash: no Finish/Requeue, lease expires.
+	time.Sleep(lease + 60*time.Millisecond)
+
+	reclaimed, found, err := worker2.TryDequeue(ctx)
+	if err != nil || !found || reclaimed.JobID != jobID {
+		t.Fatalf("worker2 reclaim: job=%q found=%v err=%v", reclaimed.JobID, found, err)
+	}
+
+	// Stale worker1 waking up after GC/pause cannot finish worker2's reclaimed job.
+	if err := worker1.Finish(ctx, jobID, nil); err == nil {
+		t.Fatal("stale worker1 finished a job reclaimed by worker2")
+	}
+
+	// Extending worker2's lease keeps the job from being reclaimed.
+	time.Sleep(lease / 2)
+	if err := worker2.ExtendLease(ctx, jobID); err != nil {
+		t.Fatalf("worker2 ExtendLease: %v", err)
+	}
+	time.Sleep(lease / 2)
+	if _, found, err := worker1.TryDequeue(ctx); err != nil || found {
+		t.Fatalf("worker1 stole extended job: found=%v err=%v", found, err)
+	}
+
+	if err := worker2.Finish(ctx, jobID, nil); err != nil {
+		t.Fatalf("worker2 Finish: %v", err)
+	}
+
+	// Verify poison-pill jobs stop being reclaimed once MaxAttempts is exhausted.
+	poisonID := "poison-job-" + time.Now().UTC().Format("150405.000000000")
+	poisonQueue := NewPostgresJobQueueWithConfig(db, PostgresJobQueueConfig{LeaseTimeout: 50 * time.Millisecond, MaxAttempts: 2})
+	if err := poisonQueue.Enqueue(ctx, AnalysisJob{JobID: poisonID, SessionID: "sess-poison"}); err != nil {
+		t.Fatal(err)
+	}
+	for attempt := 1; attempt <= 2; attempt++ {
+		got, found, err := poisonQueue.TryDequeue(ctx)
+		if err != nil || !found || got.JobID != poisonID {
+			t.Fatalf("poison attempt %d: job=%q found=%v err=%v", attempt, got.JobID, found, err)
+		}
+		time.Sleep(80 * time.Millisecond)
+	}
+	if got, found, err := poisonQueue.TryDequeue(ctx); err != nil || found {
+		t.Fatalf("expected poison job to fail after MaxAttempts, got job=%q found=%v err=%v", got.JobID, found, err)
+	}
+	var status string
+	if err := db.QueryRowContext(ctx, "SELECT status FROM pipeline_jobs WHERE job_id = $1", poisonID).Scan(&status); err != nil || status != "failed" {
+		t.Fatalf("poison job status = %q, err = %v; want failed", status, err)
 	}
 }

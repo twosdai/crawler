@@ -32,6 +32,7 @@ func (streamJobQueue) Dequeue(context.Context) (pipeline.AnalysisJob, error) {
 
 type options struct {
 	cowrie, artifacts, ttyDir, out, metricsAddr string
+	jobLease                                    time.Duration
 	sandbox, once                               bool
 }
 
@@ -42,6 +43,7 @@ func main() {
 	flag.StringVar(&opts.ttyDir, "tty-dir", "", "optional base directory containing Cowrie ttylog files")
 	flag.StringVar(&opts.out, "out", "", "optional file path to write JSON reports in -cowrie mode (defaults to stdout)")
 	flag.StringVar(&opts.metricsAddr, "metrics-addr", "", "optional HTTP address for /metrics and /healthz")
+	flag.DurationVar(&opts.jobLease, "job-lease", pipeline.DefaultJobLease, "lease duration before a crashed worker's processing job is reclaimed")
 	flag.BoolVar(&opts.sandbox, "sandbox", false, "enable air-gapped Docker sandbox for binary decompilation")
 	flag.BoolVar(&opts.once, "once", true, "drain the current PostgreSQL queue and exit instead of polling")
 	flag.Parse()
@@ -100,7 +102,9 @@ func run(ctx context.Context, opts options, databaseURL string, logger *slog.Log
 			return err
 		}
 		defer func() { _ = db.Close() }()
-		queue = pipeline.NewPostgresJobQueue(db)
+		queue = pipeline.NewPostgresJobQueueWithConfig(db, pipeline.PostgresJobQueueConfig{
+			LeaseTimeout: opts.jobLease,
+		})
 		dedup = pipeline.NewPostgresDedupStore(db)
 		writer = storage.NewPostgresStore(db)
 	}
@@ -191,6 +195,50 @@ type workerQueue interface {
 	Requeue(context.Context, string) error
 }
 
+type leaseExtender interface {
+	ExtendLease(context.Context, string) error
+	LeaseDuration() time.Duration
+}
+
+func startLeaseHeartbeat(ctx context.Context, queue workerQueue, jobID string, logger *slog.Logger) func() {
+	extender, ok := queue.(leaseExtender)
+	if !ok {
+		return func() {}
+	}
+	lease := extender.LeaseDuration()
+	if lease <= 0 {
+		return func() {}
+	}
+	interval := lease / 3
+	if interval < 10*time.Millisecond {
+		interval = 10 * time.Millisecond
+	}
+	hbCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-hbCtx.Done():
+				return
+			case <-ticker.C:
+				extCtx, extCancel := context.WithTimeout(hbCtx, interval)
+				err := extender.ExtendLease(extCtx, jobID)
+				extCancel()
+				if err != nil && hbCtx.Err() == nil {
+					logger.Warn("extend job lease failed", "job_id", jobID, "error", err)
+				}
+			}
+		}
+	}()
+	return func() {
+		cancel()
+		<-done
+	}
+}
+
 func runQueue(ctx context.Context, orch *pipeline.Orchestrator, queue workerQueue, writer storage.Writer, once bool) error {
 	var failures int
 	orch.UpdateQueueDepth(ctx, queue)
@@ -214,7 +262,9 @@ func runQueue(ctx context.Context, orch *pipeline.Orchestrator, queue workerQueu
 			return err
 		}
 		orch.UpdateQueueDepth(ctx, queue)
+		stopHeartbeat := startLeaseHeartbeat(ctx, queue, job.JobID, orch.Logger)
 		_, jobErr := process(ctx, orch, writer, job)
+		stopHeartbeat()
 		finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		if jobErr != nil && ctx.Err() != nil {
 			err = queue.Requeue(finishCtx, job.JobID)

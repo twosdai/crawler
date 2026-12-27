@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -96,4 +97,77 @@ func TestRunFile(t *testing.T) {
 	if err := runFile(ctx, orch, nil, options{cowrie: path}, &out); err != nil || out.String() != "[]\n" {
 		t.Fatalf("empty output: %q, %v", out.String(), err)
 	}
+}
+
+func TestRunQueueExtendsLeaseWhileProcessing(t *testing.T) {
+	ctx := context.Background()
+	events, err := pipeline.ParseCowrieJSONL(bytes.NewBufferString(
+		`{"eventid":"cowrie.session.connect","session":"slow","timestamp":"2026-12-26T18:00:00Z","src_ip":"192.0.2.10","dst_port":22,"protocol":"ssh"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	queue := &heartbeatQueue{
+		job:   pipeline.AnalysisJob{JobID: "slow-job", SessionID: "slow", Events: events},
+		lease: 45 * time.Millisecond,
+	}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	orch, err := pipeline.NewOrchestrator(nil, nil, &pipeline.MockAIProvider{}, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := runQueue(ctx, orch, queue, slowWriter{delay: 90 * time.Millisecond}, true); err != nil {
+		t.Fatalf("runQueue: %v", err)
+	}
+	if queue.extends.Load() == 0 {
+		t.Fatal("expected at least one lease extension during slow job processing")
+	}
+	if !queue.finished.Load() {
+		t.Fatal("expected Finish to be called")
+	}
+}
+
+type slowWriter struct{ delay time.Duration }
+
+func (w slowWriter) SaveAttackReport(ctx context.Context, _ storage.AttackReport) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(w.delay):
+		return nil
+	}
+}
+
+type heartbeatQueue struct {
+	job      pipeline.AnalysisJob
+	lease    time.Duration
+	dequeued atomic.Bool
+	extends  atomic.Int64
+	finished atomic.Bool
+}
+
+func (q *heartbeatQueue) Dequeue(context.Context) (pipeline.AnalysisJob, error) {
+	return q.job, nil
+}
+
+func (q *heartbeatQueue) TryDequeue(context.Context) (pipeline.AnalysisJob, bool, error) {
+	if q.dequeued.CompareAndSwap(false, true) {
+		return q.job, true, nil
+	}
+	return pipeline.AnalysisJob{}, false, nil
+}
+
+func (q *heartbeatQueue) PendingDepth(context.Context) (int64, error) { return 0, nil }
+
+func (q *heartbeatQueue) Finish(context.Context, string, error) error {
+	q.finished.Store(true)
+	return nil
+}
+
+func (q *heartbeatQueue) Requeue(context.Context, string) error { return nil }
+
+func (q *heartbeatQueue) LeaseDuration() time.Duration { return q.lease }
+
+func (q *heartbeatQueue) ExtendLease(context.Context, string) error {
+	q.extends.Add(1)
+	return nil
 }

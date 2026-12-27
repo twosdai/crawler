@@ -197,6 +197,164 @@ func TestScanDirectCowrieFollowsFile(t *testing.T) {
 	scan(4)
 }
 
+func TestScanDirectCowrieDrainsRotatedInodeBeforeSwitching(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "cowrie.jsonl")
+	reader, q := newTestReader(t, options{cowrie: path})
+	defer func() { _ = reader.Close() }()
+	ctx := context.Background()
+
+	connect1 := `{"eventid":"cowrie.session.connect","session":"sess-before-rot","timestamp":"2026-12-26T18:00:00Z","src_ip":"192.0.2.10","dst_port":22,"protocol":"ssh"}` + "\n"
+	closed1 := `{"eventid":"cowrie.session.closed","session":"sess-before-rot","timestamp":"2026-12-26T18:00:05Z"}` + "\n"
+	session2 := `{"eventid":"cowrie.session.connect","session":"sess-after-rot","timestamp":"2026-12-26T18:01:00Z","src_ip":"192.0.2.11","dst_port":22,"protocol":"ssh"}` + "\n" +
+		`{"eventid":"cowrie.session.closed","session":"sess-after-rot","timestamp":"2026-12-26T18:01:02Z"}` + "\n"
+
+	// 1. Cowrie writes connect1 to inode A.
+	if err := os.WriteFile(path, []byte(connect1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := reader.scan(ctx); err != nil || q.Len() != 0 {
+		t.Fatalf("after connect1: jobs=%d err=%v", q.Len(), err)
+	}
+
+	// 2. Cowrie appends closed1 to inode A, then logrotate renames cowrie.jsonl -> cowrie.jsonl.1
+	//    and creates a new cowrie.jsonl (inode B) with session2 before the next scan.
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(closed1); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(path, path+".1"); err != nil {
+		t.Fatal(err)
+	}
+	// Scan during rotation gap (before new file is created) should drain inode A without error.
+	if err := reader.scan(ctx); err != nil || q.Len() != 1 {
+		t.Fatalf("during rotation gap: jobs=%d err=%v", q.Len(), err)
+	}
+	job1, err := q.Dequeue(ctx)
+	if err != nil || job1.SessionID != "sess-before-rot" || len(job1.Events) != 2 {
+		t.Fatalf("drained rotated inode job: %+v, %v", job1, err)
+	}
+
+	// Now Cowrie creates the new file (inode B) and writes session2.
+	if err := os.WriteFile(path, []byte(session2), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := reader.scan(ctx); err != nil || q.Len() != 1 {
+		t.Fatalf("after new inode created: jobs=%d err=%v", q.Len(), err)
+	}
+	job2, err := q.Dequeue(ctx)
+	if err != nil || job2.SessionID != "sess-after-rot" || len(job2.Events) != 2 {
+		t.Fatalf("new inode job: %+v, %v", job2, err)
+	}
+
+	// Also test atomic rotation where both tail write to old inode AND new inode exist at scan time.
+	connect3 := `{"eventid":"cowrie.session.connect","session":"sess-rot-3","timestamp":"2026-12-26T18:02:00Z","src_ip":"192.0.2.12","dst_port":22,"protocol":"ssh"}` + "\n"
+	closed3 := `{"eventid":"cowrie.session.closed","session":"sess-rot-3","timestamp":"2026-12-26T18:02:05Z"}` + "\n"
+	session4 := `{"eventid":"cowrie.session.connect","session":"sess-rot-4","timestamp":"2026-12-26T18:03:00Z","src_ip":"192.0.2.13","dst_port":22,"protocol":"ssh"}` + "\n" +
+		`{"eventid":"cowrie.session.closed","session":"sess-rot-4","timestamp":"2026-12-26T18:03:02Z"}` + "\n"
+
+	f2, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f2.WriteString(connect3); err != nil {
+		_ = f2.Close()
+		t.Fatal(err)
+	}
+	if err := f2.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := reader.scan(ctx); err != nil || q.Len() != 0 {
+		t.Fatalf("after connect3: jobs=%d err=%v", q.Len(), err)
+	}
+	f3, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f3.WriteString(closed3); err != nil {
+		_ = f3.Close()
+		t.Fatal(err)
+	}
+	if err := f3.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(path, path+".2"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(session4), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := reader.scan(ctx); err != nil || q.Len() != 2 {
+		t.Fatalf("after atomic rotation: jobs=%d want 2, err=%v", q.Len(), err)
+	}
+}
+
+func TestScanSpoolDirFollowsInodeRotation(t *testing.T) {
+	dir := t.TempDir()
+	reader, q := newTestReader(t, options{spoolDir: dir})
+	ctx := context.Background()
+
+	active := filepath.Join(dir, "cowrie.jsonl")
+	rotated := filepath.Join(dir, "cowrie.1.jsonl")
+	connect1 := `{"eventid":"cowrie.session.connect","session":"spool-rot-1","timestamp":"2026-12-26T18:00:00Z","src_ip":"192.0.2.20","dst_port":22,"protocol":"ssh"}` + "\n"
+	closed1 := `{"eventid":"cowrie.session.closed","session":"spool-rot-1","timestamp":"2026-12-26T18:00:05Z"}` + "\n"
+	session2 := `{"eventid":"cowrie.session.connect","session":"spool-rot-2","timestamp":"2026-12-26T18:01:00Z","src_ip":"192.0.2.21","dst_port":22,"protocol":"ssh"}` + "\n" +
+		`{"eventid":"cowrie.session.closed","session":"spool-rot-2","timestamp":"2026-12-26T18:01:02Z"}` + "\n"
+
+	if err := os.WriteFile(active, []byte(connect1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := reader.scan(ctx); err != nil || q.Len() != 0 {
+		t.Fatalf("initial spool scan: jobs=%d err=%v", q.Len(), err)
+	}
+
+	// Append closed1 to inode A, rotate cowrie.jsonl -> cowrie.1.jsonl, create new cowrie.jsonl (inode B).
+	f, err := os.OpenFile(active, os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(closed1); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(active, rotated); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(active, []byte(session2), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := reader.scan(ctx); err != nil || q.Len() != 2 {
+		t.Fatalf("post-rotation spool scan: jobs=%d want 2, err=%v", q.Len(), err)
+	}
+	// A subsequent scan with no new writes must not re-ingest either file.
+	if err := reader.scan(ctx); err != nil || q.Len() != 2 {
+		t.Fatalf("idempotent spool scan: jobs=%d want 2, err=%v", q.Len(), err)
+	}
+	// Check that spool-rot-1 has exactly 2 events (connect1 was not re-read after rename).
+	got := map[string]int{}
+	for range 2 {
+		job, err := q.Dequeue(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got[job.SessionID] = len(job.Events)
+	}
+	if got["spool-rot-1"] != 2 || got["spool-rot-2"] != 2 {
+		t.Fatalf("unexpected event counts after spool rotation: %v", got)
+	}
+}
+
 func newTestReader(t *testing.T, opts options) (*spoolReader, *pipeline.MemoryJobQueue) {
 	t.Helper()
 	q := pipeline.NewMemoryJobQueue(8)
@@ -207,5 +365,6 @@ func newTestReader(t *testing.T, opts options) (*spoolReader, *pipeline.MemoryJo
 	return &spoolReader{
 		opts: opts, sessionizer: sz, metrics: observability.NewRegistry(),
 		logger: slog.New(slog.NewTextHandler(io.Discard, nil)), seen: make(map[string]struct{}),
+		jsonlOffsets: make(map[fileID]int64),
 	}, q
 }

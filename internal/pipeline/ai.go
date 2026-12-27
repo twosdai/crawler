@@ -76,11 +76,31 @@ type AIProvider interface {
 	AnalyzeAttack(ctx context.Context, req AIAnalysisRequest) (AIAnalysisResult, error)
 }
 
+// ModelVersioner is an optional interface implemented by AIProviders that expose their model identifier
+// so deduplication caches can invalidate stale analyses when the model changes.
+type ModelVersioner interface {
+	ModelVersion() string
+}
+
 // MockAIProvider is a deterministic offline AIProvider for tests and local pipeline runs.
 type MockAIProvider struct {
+	Model    string
 	Response *AIAnalysisResult
 	Err      error
 	calls    atomic.Int64
+}
+
+// ModelVersion returns the model identifier used by MockAIProvider.
+func (m *MockAIProvider) ModelVersion() string {
+	if s := strings.TrimSpace(m.Model); s != "" {
+		return s
+	}
+	if m.Response != nil {
+		if s := strings.TrimSpace(m.Response.Model); s != "" {
+			return s
+		}
+	}
+	return "mock-deterministic-v1"
 }
 
 // Calls returns how many times AnalyzeAttack has been invoked.
@@ -200,7 +220,7 @@ func (m *MockAIProvider) AnalyzeAttack(ctx context.Context, req AIAnalysisReques
 		IOCs:                req.IOCs,
 		SuggestedRules:      rules,
 		Provider:            "mock",
-		Model:               "mock-deterministic-v1",
+		Model:               m.ModelVersion(),
 	}
 	return res, res.Validate()
 }
@@ -268,6 +288,11 @@ func isLoopbackHost(host string) bool {
 	}
 	addr, err := netip.ParseAddr(host)
 	return err == nil && addr.IsLoopback()
+}
+
+// ModelVersion returns the configured LLM model name.
+func (p *OpenAICompatibleProvider) ModelVersion() string {
+	return p.model
 }
 
 // AnalyzeAttack sends the structured timeline, payloads, and IOCs to the LLM and validates its JSON response.

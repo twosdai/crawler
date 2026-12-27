@@ -58,6 +58,7 @@ type StaticAnalysisResult struct {
 
 // SandboxConfig enforces air-gapped container isolation limits for binary decompilation.
 type SandboxConfig struct {
+	Version      string
 	DockerBinary string
 	GhidraImage  string
 	RizinImage   string
@@ -118,6 +119,12 @@ type SandboxRunner interface {
 	Decompile(ctx context.Context, format PayloadFormat, filename string, data []byte) (SandboxResult, error)
 }
 
+// SandboxVersioner is an optional interface implemented by SandboxRunners that expose their version
+// so payload and session deduplication caches invalidate stale analyses when sandbox images change.
+type SandboxVersioner interface {
+	SandboxVersion() string
+}
+
 // CommandExecutor abstracts exec.CommandContext for deterministic unit testing of sandbox invocations.
 type CommandExecutor func(ctx context.Context, name string, args ...string) ([]byte, error)
 
@@ -141,6 +148,18 @@ func NewDockerSandboxRunner(cfg SandboxConfig, executor CommandExecutor) (*Docke
 		executor = defaultCommandExecutor
 	}
 	return &DockerSandboxRunner{cfg: cfg, exec: executor}, nil
+}
+
+// SandboxVersion returns a deterministic version identifier derived from SandboxConfig.
+func (r *DockerSandboxRunner) SandboxVersion() string {
+	if s := strings.TrimSpace(r.cfg.Version); s != "" {
+		return s
+	}
+	return fmt.Sprintf("ghidra=%s;rizin=%s;jadx=%s",
+		strings.TrimSpace(r.cfg.GhidraImage),
+		strings.TrimSpace(r.cfg.RizinImage),
+		strings.TrimSpace(r.cfg.JadxImage),
+	)
 }
 
 // BuildDockerArgs constructs the hardened air-gapped docker run argument list.
@@ -317,6 +336,26 @@ func sanitizeSampleFilename(name string) string {
 // StaticAnalyzer performs triage, rule matching, script deobfuscation, and optional sandboxed binary decompilation.
 type StaticAnalyzer struct {
 	Sandbox SandboxRunner
+	Version string
+}
+
+// SandboxVersion returns the analyzer/sandbox version identifier used for dedup cache keying.
+func (a *StaticAnalyzer) SandboxVersion() string {
+	if a == nil {
+		return "static-only"
+	}
+	if s := strings.TrimSpace(a.Version); s != "" {
+		return s
+	}
+	if a.Sandbox == nil {
+		return "static-only"
+	}
+	if v, ok := a.Sandbox.(SandboxVersioner); ok {
+		if sv := strings.TrimSpace(v.SandboxVersion()); sv != "" {
+			return sv
+		}
+	}
+	return "sandbox"
 }
 
 type triageRule struct {

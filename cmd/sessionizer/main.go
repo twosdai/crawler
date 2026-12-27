@@ -30,6 +30,31 @@ type options struct {
 	once                                                   bool
 }
 
+type fileID struct {
+	dev uint64
+	ino uint64
+}
+
+func fileIdentity(info fs.FileInfo) (fileID, bool) {
+	if info == nil {
+		return fileID{}, false
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || st == nil {
+		return fileID{}, false
+	}
+	return fileID{dev: uint64(st.Dev), ino: uint64(st.Ino)}, true
+}
+
+func sameFile(a, b fs.FileInfo) bool {
+	if idA, okA := fileIdentity(a); okA {
+		if idB, okB := fileIdentity(b); okB {
+			return idA == idB
+		}
+	}
+	return os.SameFile(a, b)
+}
+
 func main() {
 	var opts options
 	flag.StringVar(&opts.cowrie, "cowrie", "", "path to a Cowrie JSONL file")
@@ -82,7 +107,16 @@ func run(ctx context.Context, opts options, databaseURL string, logger *slog.Log
 	if err != nil {
 		return err
 	}
-	reader := spoolReader{sessionizer: sz, key: key, opts: opts, metrics: reg, logger: logger, seen: make(map[string]struct{})}
+	reader := spoolReader{
+		sessionizer:  sz,
+		key:          key,
+		opts:         opts,
+		metrics:      reg,
+		logger:       logger,
+		seen:         make(map[string]struct{}),
+		jsonlOffsets: make(map[fileID]int64),
+	}
+	defer func() { _ = reader.Close() }()
 	logger.Info("starting sessionizer", "metrics_addr", opts.metricsAddr)
 	if opts.once {
 		return reader.scan(ctx)
@@ -108,8 +142,21 @@ type spoolReader struct {
 	metrics      *observability.Registry
 	logger       *slog.Logger
 	seen         map[string]struct{}
+	jsonlOffsets map[fileID]int64
+	cowrieHandle *os.File
 	cowrieFile   fs.FileInfo
 	cowrieOffset int64
+}
+
+func (s *spoolReader) Close() error {
+	if s.cowrieHandle == nil {
+		return nil
+	}
+	err := s.cowrieHandle.Close()
+	s.cowrieHandle = nil
+	s.cowrieFile = nil
+	s.cowrieOffset = 0
+	return err
 }
 
 func (s *spoolReader) scan(ctx context.Context) error {
@@ -119,13 +166,18 @@ func (s *spoolReader) scan(ctx context.Context) error {
 		}
 		return s.ingest(ctx, s.opts.cowrie, shipper.ObjectMetadata{})
 	}
+	if s.jsonlOffsets == nil {
+		s.jsonlOffsets = make(map[fileID]int64)
+	}
 	var failures []error
 	type spoolObject struct {
 		path    string
 		modTime time.Time
 		meta    shipper.ObjectMetadata
+		isJSONL bool
 	}
 	var objects []spoolObject
+	presentInodes := make(map[fileID]struct{})
 	err := filepath.WalkDir(s.opts.spoolDir, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -136,13 +188,17 @@ func (s *spoolReader) scan(ctx context.Context) error {
 		if !entry.Type().IsRegular() {
 			return nil
 		}
-		if _, ok := s.seen[path]; ok {
-			return nil
-		}
-		var meta shipper.ObjectMetadata
+		var (
+			meta    shipper.ObjectMetadata
+			isJSONL bool
+		)
 		switch strings.ToLower(filepath.Ext(path)) {
 		case ".jsonl":
+			isJSONL = true
 		case ".bin", ".enc":
+			if _, ok := s.seen[path]; ok {
+				return nil
+			}
 			data, err := os.ReadFile(path + ".meta.json")
 			if errors.Is(err, fs.ErrNotExist) {
 				return nil
@@ -165,7 +221,12 @@ func (s *spoolReader) scan(ctx context.Context) error {
 		if err != nil {
 			failures = append(failures, fmt.Errorf("stat %q: %w", path, err))
 		} else {
-			objects = append(objects, spoolObject{path: path, modTime: info.ModTime(), meta: meta})
+			if isJSONL {
+				if id, ok := fileIdentity(info); ok {
+					presentInodes[id] = struct{}{}
+				}
+			}
+			objects = append(objects, spoolObject{path: path, modTime: info.ModTime(), meta: meta, isJSONL: isJSONL})
 		}
 		return nil
 	})
@@ -179,15 +240,27 @@ func (s *spoolReader) scan(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return errors.Join(append(failures, err, ctx.Err())...)
 		}
-		if err := s.ingest(ctx, obj.path, obj.meta); err != nil {
-			failures = append(failures, fmt.Errorf("ingest %q: %w", obj.path, err))
+		var ingestErr error
+		if obj.isJSONL {
+			ingestErr = s.ingestJSONLByInode(ctx, obj.path)
+		} else {
+			ingestErr = s.ingest(ctx, obj.path, obj.meta)
+		}
+		if ingestErr != nil {
+			failures = append(failures, fmt.Errorf("ingest %q: %w", obj.path, ingestErr))
+		}
+	}
+	if err == nil && len(failures) == 0 {
+		for id := range s.jsonlOffsets {
+			if _, ok := presentInodes[id]; !ok {
+				delete(s.jsonlOffsets, id)
+			}
 		}
 	}
 	return errors.Join(append(failures, err)...)
 }
 
-func (s *spoolReader) ingestAppended(ctx context.Context) error {
-	path := s.opts.cowrie
+func (s *spoolReader) ingestJSONLByInode(ctx context.Context, path string) error {
 	f, err := os.Open(path)
 	if err != nil {
 		return err
@@ -197,9 +270,16 @@ func (s *spoolReader) ingestAppended(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	offset := s.cowrieOffset
-	if s.cowrieFile == nil || !os.SameFile(s.cowrieFile, info) || info.Size() < offset {
+	id, hasID := fileIdentity(info)
+	if !hasID {
+		return s.ingest(ctx, path, shipper.ObjectMetadata{})
+	}
+	offset := s.jsonlOffsets[id]
+	if info.Size() < offset {
 		offset = 0
+	}
+	if info.Size() == offset {
+		return nil
 	}
 	if _, err := f.Seek(offset, io.SeekStart); err != nil {
 		return err
@@ -208,13 +288,101 @@ func (s *spoolReader) ingestAppended(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	complete := bytes.LastIndexByte(data, '\n') + 1
-	if complete > 0 {
-		if err := s.ingestData(ctx, path, shipper.ObjectMetadata{}, data[:complete]); err != nil {
+	if len(data) == 0 {
+		return nil
+	}
+	if err := s.ingestData(ctx, path, shipper.ObjectMetadata{}, data); err != nil {
+		complete := bytes.LastIndexByte(data, '\n') + 1
+		if complete <= 0 || complete == len(data) {
 			return err
 		}
+		if retryErr := s.ingestData(ctx, path, shipper.ObjectMetadata{}, data[:complete]); retryErr != nil {
+			return retryErr
+		}
+		s.jsonlOffsets[id] = offset + int64(complete)
+		return nil
 	}
-	s.cowrieFile, s.cowrieOffset = info, offset+int64(complete)
+	s.jsonlOffsets[id] = offset + int64(len(data))
+	return nil
+}
+
+func (s *spoolReader) readFromOpenFile(ctx context.Context, f *os.File, path string, offset int64, drainAll bool) (int64, error) {
+	info, err := f.Stat()
+	if err != nil {
+		return offset, err
+	}
+	if info.Size() < offset {
+		offset = 0
+	}
+	if info.Size() == offset {
+		return offset, nil
+	}
+	if _, err := f.Seek(offset, io.SeekStart); err != nil {
+		return offset, err
+	}
+	data, err := io.ReadAll(f)
+	if err != nil {
+		return offset, err
+	}
+	complete := bytes.LastIndexByte(data, '\n') + 1
+	if drainAll && complete < len(data) && len(bytes.TrimSpace(data[complete:])) > 0 {
+		complete = len(data)
+	}
+	if complete > 0 {
+		if err := s.ingestData(ctx, path, shipper.ObjectMetadata{}, data[:complete]); err != nil {
+			return offset, err
+		}
+	}
+	return offset + int64(complete), nil
+}
+
+func (s *spoolReader) ingestAppended(ctx context.Context) error {
+	path := s.opts.cowrie
+	if s.cowrieHandle != nil {
+		nextOffset, err := s.readFromOpenFile(ctx, s.cowrieHandle, path, s.cowrieOffset, false)
+		if err != nil {
+			return err
+		}
+		s.cowrieOffset = nextOffset
+
+		pathInfo, err := os.Stat(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			// File was rotated away and the replacement has not been created yet.
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if sameFile(s.cowrieFile, pathInfo) {
+			s.cowrieFile = pathInfo
+			return nil
+		}
+
+		// Inode changed: drain any final bytes written to the rotated file before switching.
+		if _, err := s.readFromOpenFile(ctx, s.cowrieHandle, path, s.cowrieOffset, true); err != nil {
+			return err
+		}
+		_ = s.Close()
+	}
+
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	info, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return err
+	}
+	s.cowrieHandle = f
+	s.cowrieFile = info
+	s.cowrieOffset = 0
+
+	nextOffset, err := s.readFromOpenFile(ctx, f, path, 0, false)
+	if err != nil {
+		return err
+	}
+	s.cowrieOffset = nextOffset
 	return nil
 }
 
