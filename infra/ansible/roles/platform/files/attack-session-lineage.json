@@ -35,25 +35,20 @@
     {
       "id": 1,
       "title": "Recent Interesting Sessions",
-      "description": "The latest 50 sessions in the selected sensors with recorded commands or linked payloads. Click an attack ID to open its lineage below.",
+      "description": "The latest 50 sessions in the selected sensors with recorded commands or linked payloads. Click any cell value to open that session's lineage below.",
       "type": "table",
       "gridPos": { "x": 0, "y": 0, "w": 24, "h": 9 },
       "datasource": { "type": "grafana-postgresql-datasource", "uid": "crawler-timescaledb" },
       "fieldConfig": {
-        "defaults": {},
-        "overrides": [
-          {
-            "matcher": { "id": "byName", "options": "attack_id" },
-            "properties": [
-              {
-                "id": "links",
-                "value": [
-                  { "title": "Open session lineage", "url": "?${sensor:queryparam}&var-attack_id=${__value.raw:percentencode}" }
-                ]
-              }
-            ]
-          }
-        ]
+        "defaults": {
+          "links": [
+            {
+              "title": "Open session lineage",
+              "url": "/d/attack-session-lineage/attack-session-lineage?${sensor:queryparam}&var-attack_id=${__data.fields.attack_id:percentencode}"
+            }
+          ]
+        },
+        "overrides": []
       },
       "targets": [
         { "refId": "A", "editorMode": "code", "format": "table", "rawQuery": true, "rawSql": "SELECT a.id AS attack_id, a.started_at, a.sensor, a.region, a.protocol, host(a.src_ip) AS src_ip FROM public.attacks a WHERE a.sensor = ANY(ARRAY[${sensor:sqlstring}]::text[]) AND (EXISTS (SELECT 1 FROM public.attack_timeline_events e WHERE e.attack_id = a.id AND e.kind IN ('command', 'command_failed')) OR EXISTS (SELECT 1 FROM public.attack_payloads p WHERE p.attack_id = a.id)) ORDER BY a.started_at DESC, a.id DESC LIMIT 50" }
