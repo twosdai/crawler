@@ -294,11 +294,20 @@ func (s *Sessionizer) buildJobLocked(st *sessionState, trigger JobTrigger) Analy
 	copy(eventsCopy, st.events)
 	shasCopy := make([]string, len(st.payloadSeq))
 	copy(shasCopy, st.payloadSeq)
+	region := s.cfg.Region
+	if region == "" {
+		for _, event := range eventsCopy {
+			if event.Region != "" {
+				region = event.Region
+				break
+			}
+		}
+	}
 	return AnalysisJob{
 		JobID:       fmt.Sprintf("job-%06d-%s", s.seq, st.sessionID),
 		SessionID:   st.sessionID,
 		SensorID:    st.sensorID,
-		Region:      s.cfg.Region,
+		Region:      region,
 		Trigger:     trigger,
 		EnqueuedAt:  s.now(),
 		Events:      eventsCopy,

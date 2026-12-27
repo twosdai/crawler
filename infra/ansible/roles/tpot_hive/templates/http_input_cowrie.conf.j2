@@ -1,0 +1,10 @@
+output {
+  if [type] == "Cowrie" and [eventid] =~ /^cowrie\./ and [session] {
+    file {
+      path => "/var/lib/crawler/forwarded-cowrie/cowrie.jsonl"
+      codec => json_lines
+      file_mode => 0640
+      flush_interval => 0
+    }
+  }
+}

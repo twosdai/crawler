@@ -534,7 +534,11 @@ func (s *spoolReader) ingestData(ctx context.Context, path string, meta shipper.
 			protocol = "unknown"
 		}
 		s.metrics.RecordIngestion(sensor, protocol, 1)
-		s.metrics.RecordSensorHeartbeat(sensor, s.opts.region, time.Now())
+		region := s.opts.region
+		if region == "" {
+			region = event.Region
+		}
+		s.metrics.RecordSensorHeartbeat(sensor, region, time.Now())
 	}
 	s.logger.Info("Cowrie input ingested", "object", path, "events", len(events), "jobs", jobs)
 	return nil

@@ -27,6 +27,7 @@ type CowrieEvent struct {
 	Session   string    `json:"session"`
 	Timestamp time.Time `json:"timestamp"`
 	Sensor    string    `json:"sensor,omitempty"`
+	Region    string    `json:"region,omitempty"`
 	SrcIP     string    `json:"src_ip,omitempty"`
 	SrcPort   int       `json:"src_port,omitempty"`
 	DstIP     string    `json:"dst_ip,omitempty"`
@@ -50,6 +51,7 @@ type rawCowrieEvent struct {
 	Session   string  `json:"session"`
 	Timestamp string  `json:"timestamp"`
 	Sensor    string  `json:"sensor,omitempty"`
+	Region    string  `json:"region,omitempty"`
 	SrcIP     string  `json:"src_ip,omitempty"`
 	SrcPort   int     `json:"src_port,omitempty"`
 	DstIP     string  `json:"dst_ip,omitempty"`
@@ -114,6 +116,7 @@ func ParseCowrieJSONL(r io.Reader) ([]CowrieEvent, error) {
 			Session:   raw.Session,
 			Timestamp: ts,
 			Sensor:    raw.Sensor,
+			Region:    raw.Region,
 			SrcIP:     raw.SrcIP,
 			SrcPort:   raw.SrcPort,
 			DstIP:     raw.DstIP,

@@ -42,7 +42,13 @@ services:
     platform: linux/{{ arch }}
     restart: unless-stopped
     network_mode: host
-    entrypoint: [/usr/share/logstash/bin/logstash, -f, /etc/logstash/crawler-sensor.conf]
+    entrypoint:
+      - /usr/share/logstash/bin/logstash
+      - -f
+      - /etc/logstash/crawler-sensor.conf
+      - --pipeline.workers=1
+      - --pipeline.ordered=true
+      - --pipeline.batch.size=1
     environment:
       LS_JAVA_OPTS: -Xms512m -Xmx512m
     security_opt: [no-new-privileges:true]

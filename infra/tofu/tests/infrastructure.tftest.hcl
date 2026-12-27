@@ -137,8 +137,9 @@ run "sensor_egress_updates_do_not_change_bootstrap" {
   command = plan
 
   variables {
-    sensor_apt_mirror  = "https://mirror.example.net/ubuntu/"
-    sensor_https_cidrs = ["192.0.2.55/32"]
+    sensor_apt_mirror           = "https://mirror.example.net/ubuntu/"
+    sensor_https_cidrs          = ["192.0.2.55/32"]
+    sensor_artifact_https_cidrs = ["192.0.2.56/32"]
   }
 
   assert {
@@ -157,5 +158,21 @@ run "sensor_egress_updates_do_not_change_bootstrap" {
       ])
     ])
     error_message = "HTTPS egress changes belong in the firewall, not the sensor bootstrap configuration."
+  }
+
+  assert {
+    condition = alltrue([
+      for name, firewall in hcloud_firewall.sensor :
+      !strcontains(hcloud_server.sensors[name].user_data, "192.0.2.56") &&
+      anytrue([
+        for rule in firewall.rule :
+        rule.direction == "out" && rule.protocol == "tcp" && rule.port == "443" &&
+        contains(rule.destination_ips, "192.0.2.56/32")
+      ]) && length([for rule in firewall.rule : rule if rule.direction == "in"]) == 1
+      ]) && anytrue([
+      for rule in output.ansible_inventory.all.vars.crawler_sensor_egress_rules :
+      rule.protocol == "tcp" && rule.port == "443" && contains(rule.cidrs, "192.0.2.56/32")
+    ])
+    error_message = "Artifact storage must use the limited HTTPS egress allowlist without changing sensor ingress."
   }
 }
