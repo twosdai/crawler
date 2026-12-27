@@ -55,6 +55,8 @@ type StaticAnalysisResult struct {
 	IOCs                IOCSet        `json:"iocs"`
 	SandboxIsolated     bool          `json:"sandbox_isolated"`
 	Warnings            []string      `json:"warnings,omitempty"`
+	// Incomplete marks a result that must not be cached because a scan did not run.
+	Incomplete bool `json:"incomplete,omitempty"`
 }
 
 // SandboxConfig enforces air-gapped container isolation limits for binary decompilation.
@@ -548,6 +550,7 @@ func (a *StaticAnalyzer) analyze(ctx context.Context, filename string, data []by
 		matches, err := scanner.ScanYara(ctx, filename, data)
 		if err != nil {
 			res.Warnings = append(res.Warnings, err.Error())
+			res.Incomplete = true
 		}
 		res.RuleMatches = append(res.RuleMatches, matches...)
 	}

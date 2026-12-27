@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"slices"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -265,6 +266,9 @@ func (o *Orchestrator) ProcessJob(ctx context.Context, job AnalysisJob) (Pipelin
 		o.Stats.PayloadsAnalyzed.Add(1)
 		payloadResults = append(payloadResults, res)
 
+		if res.Incomplete {
+			continue
+		}
 		rawJSON, err := json.Marshal(res)
 		if err == nil {
 			_ = o.Dedup.StorePayload(ctx, CachedPayloadAnalysis{
@@ -349,7 +353,8 @@ func (o *Orchestrator) ProcessJob(ctx context.Context, job AnalysisJob) (Pipelin
 	o.Stats.AIInvocations.Add(1)
 	report.AIAnalysis = &aiRes
 
-	if len(timeline.Commands) > 0 {
+	incomplete := slices.ContainsFunc(payloadResults, func(p StaticAnalysisResult) bool { return p.Incomplete })
+	if len(timeline.Commands) > 0 && !incomplete {
 		if aiJSON, err := json.Marshal(aiRes); err == nil {
 			_ = o.Dedup.StoreSession(ctx, dedupKey, CachedSessionAnalysis{
 				CommandHashHex:     cmdHashHex,

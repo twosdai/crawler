@@ -2,8 +2,10 @@ package pipeline
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -202,5 +204,54 @@ func TestStaticAnalyzerMergesYaraMatches(t *testing.T) {
 	want := []string{"cryptominer_stratum", "image_only_rule"}
 	if !slices.Equal(res.RuleMatches, want) {
 		t.Errorf("RuleMatches = %v, want %v", res.RuleMatches, want)
+	}
+}
+
+func TestFailedYaraScanIsNotCached(t *testing.T) {
+	scanFails := true
+	execFn := func(_ context.Context, _ string, args ...string) ([]byte, error) {
+		if !slices.Contains(args, "yara") {
+			return nil, errors.New("decompiler unavailable")
+		}
+		if scanFails {
+			return nil, errors.New("scan broke")
+		}
+		return []byte("image_only_rule " + args[len(args)-1] + "\n"), nil
+	}
+	runner, err := NewDockerSandboxRunner(DefaultSandboxConfig(), execFn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	orch, err := NewOrchestrator(nil, &StaticAnalyzer{Sandbox: runner}, &MockAIProvider{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := []byte("echo hello\n")
+	sha := fmt.Sprintf("%x", sha256.Sum256(payload))
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, sha), payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	orch.Artifacts = DirArtifactLoader{Dir: dir}
+	process := func(session string) PipelineReport {
+		t.Helper()
+		report, err := orch.ProcessJob(context.Background(), AnalysisJob{JobID: session, SessionID: session, Events: []CowrieEvent{
+			{EventID: "cowrie.command.input", Session: session, Input: "id"},
+			{EventID: EventSessionFileDownload, Session: session, SHASum: sha},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return report
+	}
+
+	process("first")
+	scanFails = false
+	second := process("second")
+	if second.Deduplicated || len(second.Payloads) != 1 || !slices.Equal(second.Payloads[0].RuleMatches, []string{"image_only_rule"}) {
+		t.Fatalf("incomplete analysis was reused: %+v", second)
+	}
+	if third := process("third"); !third.Deduplicated {
+		t.Fatal("complete analysis was not cached")
 	}
 }
