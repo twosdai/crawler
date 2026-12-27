@@ -1,3 +1,9 @@
+{% set destination_ips = namespace(entries=[]) %}
+{% for sensor in groups.get('sensors', []) | sort %}
+{% if hostvars[sensor].public_ip | default('', true) %}
+{% set destination_ips.entries = destination_ips.entries + [(sensor, hostvars[sensor].public_ip)] %}
+{% endif %}
+{% endfor %}
 input {
   pipeline { address => "tpot_elasticsearch" }
 }
@@ -20,6 +26,32 @@ filter {
         ecs_compatibility => disabled
       }
     }
+{% if destination_ips.entries %}
+    if [sensor] and (![geoip_ext][ip] or ![geoip_ext][latitude] or ![geoip_ext][longitude] or
+                     ![geoip_ext][country_code2] or ![geoip_ext][country_name]) {
+      translate {
+        source => "sensor"
+        target => "[@metadata][tpot_sensor_public_ip]"
+        dictionary => {
+{% for sensor, public_ip in destination_ips.entries %}
+          {{ sensor | to_json }} => {{ public_ip | to_json }}
+{% endfor %}
+        }
+      }
+      if [@metadata][tpot_sensor_public_ip] {
+        geoip {
+          source => "[@metadata][tpot_sensor_public_ip]"
+          target => "[@metadata][tpot_sensor_geoip]"
+          ecs_compatibility => disabled
+          tag_on_failure => []
+        }
+        if [@metadata][tpot_sensor_geoip][location] and [@metadata][tpot_sensor_geoip][country_code2] and
+           [@metadata][tpot_sensor_geoip][country_name] {
+          mutate { copy => { "[@metadata][tpot_sensor_geoip]" => "geoip_ext" } }
+        }
+      }
+    }
+{% endif %}
   }
 }
 
