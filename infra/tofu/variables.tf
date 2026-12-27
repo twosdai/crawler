@@ -165,6 +165,17 @@ variable "sensor_https_cidrs" {
   }
 }
 
+variable "sensor_artifact_https_cidrs" {
+  description = "Approved IPv4 /32 addresses for the HTTPS artifact storage endpoint."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for cidr in var.sensor_artifact_https_cidrs : can(cidrnetmask(cidr)) && endswith(cidr, "/32")])
+    error_message = "Supply approved artifact storage IPv4 addresses as /32 prefixes."
+  }
+}
+
 variable "sensor_apt_mirror" {
   description = "Optional approved HTTPS Ubuntu mirror supporting the provisioned architectures."
   type        = string

@@ -19,6 +19,7 @@ locals {
     dns_tcp   = { protocol = "tcp", port = "53", cidrs = var.sensor_dns_cidrs }
     ntp       = { protocol = "udp", port = "123", cidrs = var.sensor_ntp_cidrs }
     https     = { protocol = "tcp", port = "443", cidrs = var.sensor_https_cidrs }
+    artifacts = { protocol = "tcp", port = "443", cidrs = var.sensor_artifact_https_cidrs }
   }
 
   cloud_init_hosts = merge(local.core, var.sensors)

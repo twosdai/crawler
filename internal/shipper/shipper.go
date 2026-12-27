@@ -205,12 +205,17 @@ func New(cfg Config, store ObjectStore, logger *slog.Logger) (*Shipper, error) {
 // When encryption is enabled, the key includes a short key fingerprint so key rotation
 // stores a copy readable under the new key rather than deduplicating against an old-key object.
 func (s *Shipper) ObjectKeyForDigest(sha256Hex string) string {
+	return ObjectKeyForDigest(s.cfg.Prefix, s.cfg.EncryptionKey, sha256Hex)
+}
+
+// ObjectKeyForDigest computes the same storage key for upload and lookup.
+func ObjectKeyForDigest(prefix string, encryptionKey []byte, sha256Hex string) string {
 	ext := ".bin"
-	if len(s.cfg.EncryptionKey) > 0 {
-		keySum := sha256.Sum256(s.cfg.EncryptionKey)
+	if len(encryptionKey) > 0 {
+		keySum := sha256.Sum256(encryptionKey)
 		ext = "." + hex.EncodeToString(keySum[:4]) + ".enc"
 	}
-	prefix := strings.Trim(s.cfg.Prefix, "/")
+	prefix = strings.Trim(prefix, "/")
 	var shard string
 	if len(sha256Hex) >= 4 {
 		shard = path.Join(sha256Hex[:2], sha256Hex[2:4], sha256Hex+ext)

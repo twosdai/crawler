@@ -14,7 +14,10 @@ input {
 }
 filter {
   mutate {
-    replace => { "sensor" => "{{ inventory_hostname }}" }
+    replace => {
+      "sensor" => "{{ inventory_hostname }}"
+      "region" => "{{ location | default('') }}"
+    }
   }
 }
 output {

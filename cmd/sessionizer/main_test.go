@@ -197,6 +197,31 @@ func TestScanDirectCowrieFollowsFile(t *testing.T) {
 	scan(4)
 }
 
+func TestForwardedCowrieLabels(t *testing.T) {
+	for _, override := range []string{"", "override"} {
+		t.Run("region="+override, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "cowrie.jsonl")
+			reader, q := newTestReader(t, options{cowrie: path, region: override})
+			data := strings.ReplaceAll(fixture, `"session":"test-session"`, `"session":"test-session","sensor":"eu-hel1","region":"hel1"`)
+			if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			ctx := context.Background()
+			if err := reader.scan(ctx); err != nil {
+				t.Fatal(err)
+			}
+			job, err := q.Dequeue(ctx)
+			want := "hel1"
+			if override != "" {
+				want = override
+			}
+			if err != nil || job.SensorID != "eu-hel1" || job.Region != want {
+				t.Fatalf("forwarded job labels: %+v, %v", job, err)
+			}
+		})
+	}
+}
+
 func TestScanDirectCowrieDrainsRotatedInodeBeforeSwitching(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "cowrie.jsonl")

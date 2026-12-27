@@ -92,16 +92,38 @@ documentation-only public addresses; it is not a deployment inventory.
    by app name. The API listens on loopback port 8080 behind the existing
    private proxy. The API, sessionizer and worker need `DATABASE_URL` for
    the platform's WireGuard PostgreSQL address.
-   The sessionizer polls its state directory by default; set
-   `crawler_sessionizer_spool_dir` for an existing read-only Cowrie input
-   directory. The shipper reads the local Cowrie downloads directory and
-   stores objects in its own state directory without deleting the originals.
-   Provide the separate transfer/ingestion path between hosts; these roles
-   do not upload to S3 or forward Cowrie JSONL to the sessionizer. Set
-   `crawler_worker_artifacts_dir` and `crawler_worker_tty_dir` if the
-   worker has existing read-only local inputs. Ensure each service can
-   read its configured inputs. Prometheus scrapes sessionizer, worker and
-   shipper via WireGuard on ports 9102, 9103 and 9104 respectively.
+   Sensors forward Cowrie to Hive's existing private Logstash HTTP input.
+   Hive writes Cowrie events to `forwarded-cowrie/cowrie.jsonl` beneath
+   `crawler_tpot_root`; the sessionizer follows it with a persistent
+   checkpoint. Set `crawler_sessionizer_spool_dir` only to override that
+   input. Include the forwarded file in the host's log retention policy.
+   Set `crawler_worker_artifacts_dir` and `crawler_worker_tty_dir` for
+   optional local inputs. The deployed worker uses the mock AI provider.
+   Prometheus scrapes sessionizer, worker and shipper via WireGuard on ports
+   9102, 9103 and 9104 respectively.
+
+   To enable encrypted artifact transfer, approve the S3 endpoint's current
+   IPv4 addresses as `sensor_artifact_https_cidrs` (/32s) in OpenTofu and
+   regenerate the inventory. Both the cloud and host firewalls use these
+   addresses for outbound TCP/443 only. Keep the list current if the
+   endpoint's DNS changes. No sensor ingress changes are needed.
+   Set `crawler_artifacts_s3_enabled: true` for the shipper and worker;
+   defaults are `https://fsn1.your-objectstorage.com`, signing region
+   `fsn1`, and bucket `crawler-artifacts`.
+   Provision the three host-encrypted systemd credentials generated with
+   `systemd-creds encrypt`, with names `s3-access-key`, `s3-secret-key`,
+   and `shipper-key`, at
+   `/etc/credstore.encrypted/crawler-<service>-<name>` (service is
+   `shipper` or `worker`). Feed the plaintext credentials through stdin
+   rather than saving them in a file. Use the same 64-character hex
+   encryption key on all shippers and the worker. Use bucket-scoped S3
+   credentials allowed to check and write objects on the sensors and read
+   objects on the worker; missing objects must return 404.
+   For standalone CLI use, the corresponding environment variables are
+   `CRAWLER_S3_ACCESS_KEY`, `CRAWLER_S3_SECRET_KEY`, and
+   `CRAWLER_SHIPPER_KEY_HEX`. The shipper retains source files and uses local
+   storage when S3 is disabled. The worker checks local files first and waits
+   briefly on a missing remote object to allow the next shipper scan.
 5. Run from the repository root:
    `ansible-playbook -i /secure/path/hosts.json infra/ansible/playbooks/site.yml -e @/secure/path/vault.yml --ask-vault-pass`.
    When supplying the Go worker binary, preload the version-pinned

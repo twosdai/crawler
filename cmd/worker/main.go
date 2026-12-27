@@ -15,6 +15,7 @@ import (
 
 	"github.com/twosdai/crawler/internal/observability"
 	"github.com/twosdai/crawler/internal/pipeline"
+	"github.com/twosdai/crawler/internal/shipper"
 	"github.com/twosdai/crawler/internal/storage"
 )
 
@@ -32,20 +33,26 @@ func (streamJobQueue) Dequeue(context.Context) (pipeline.AnalysisJob, error) {
 
 type options struct {
 	cowrie, artifacts, ttyDir, out, metricsAddr string
+	s3Prefix, keyFile                           string
+	s3                                          shipper.S3Options
 	jobLease                                    time.Duration
-	sandbox, once                               bool
+	sandbox, once, mockAI                       bool
 }
 
 func main() {
 	var opts options
 	flag.StringVar(&opts.cowrie, "cowrie", "", "path to Cowrie JSONL log file")
 	flag.StringVar(&opts.artifacts, "artifacts", "", "optional directory containing downloaded payload artifacts")
+	flag.StringVar(&opts.s3Prefix, "s3-prefix", "crawler", "S3 artifact object key prefix (match shipper -prefix)")
+	flag.StringVar(&opts.keyFile, "key-file", "", "path to the shipper's hex encryption key (or set CRAWLER_SHIPPER_KEY_HEX)")
 	flag.StringVar(&opts.ttyDir, "tty-dir", "", "optional base directory containing Cowrie ttylog files")
 	flag.StringVar(&opts.out, "out", "", "optional file path to write JSON reports in -cowrie mode (defaults to stdout)")
 	flag.StringVar(&opts.metricsAddr, "metrics-addr", "", "optional HTTP address for /metrics and /healthz")
 	flag.DurationVar(&opts.jobLease, "job-lease", pipeline.DefaultJobLease, "lease duration before a crashed worker's processing job is reclaimed")
 	flag.BoolVar(&opts.sandbox, "sandbox", false, "enable air-gapped Docker sandbox for binary decompilation")
 	flag.BoolVar(&opts.once, "once", true, "drain the current PostgreSQL queue and exit instead of polling")
+	flag.BoolVar(&opts.mockAI, "mock-ai", false, "use the mock AI provider even if a remote provider is configured")
+	opts.s3.BindFlags(flag.CommandLine)
 	flag.Parse()
 
 	logOut := os.Stdout
@@ -68,7 +75,7 @@ func main() {
 
 func run(ctx context.Context, opts options, databaseURL string, logger *slog.Logger, output io.Writer) error {
 	var aiProvider pipeline.AIProvider = &pipeline.MockAIProvider{}
-	if endpoint := os.Getenv("CRAWLER_LLM_ENDPOINT"); endpoint != "" {
+	if endpoint := os.Getenv("CRAWLER_LLM_ENDPOINT"); !opts.mockAI && endpoint != "" {
 		p, err := pipeline.NewOpenAICompatibleProvider(pipeline.OpenAICompatibleConfig{
 			Endpoint: endpoint,
 			APIKey:   os.Getenv("CRAWLER_LLM_API_KEY"),
@@ -78,6 +85,11 @@ func run(ctx context.Context, opts options, databaseURL string, logger *slog.Log
 			return fmt.Errorf("init LLM provider: %w", err)
 		}
 		aiProvider = p
+	}
+
+	artifacts, err := newArtifactLoader(opts, nil, 30*time.Second, time.Second)
+	if err != nil {
+		return fmt.Errorf("init artifact loader: %w", err)
 	}
 
 	staticAnalyzer := &pipeline.StaticAnalyzer{}
@@ -114,9 +126,7 @@ func run(ctx context.Context, opts options, databaseURL string, logger *slog.Log
 		return err
 	}
 	orch.Metrics = reg
-	if opts.artifacts != "" {
-		orch.Artifacts = pipeline.DirArtifactLoader{Dir: opts.artifacts}
-	}
+	orch.Artifacts = artifacts
 	if opts.ttyDir != "" {
 		orch.TTY = pipeline.DirTTYLoader{BaseDir: opts.ttyDir}
 	}

@@ -7,7 +7,15 @@ After=network-online.target wg-quick@wg0.service {{ common_app_after | default('
 {% set state_directory = common_app_state_directory | default('crawler-' ~ common_app_name) %}
 ExecStart=:/usr/local/bin/crawler-{{ common_app_name }}{% for arg in common_app_args | default([]) %} {{ arg | replace('%', '%%') | to_json(ensure_ascii=false) }}{% endfor +%}
 EnvironmentFile=/etc/crawler/{{ common_app_name }}.env
+{% if common_app_artifact_credentials | default(false) %}
+{% for credential in ['s3-access-key', 's3-secret-key', 'shipper-key'] %}
+LoadCredentialEncrypted={{ credential }}:/etc/credstore.encrypted/crawler-{{ common_app_name }}-{{ credential }}
+{% endfor %}
+{% endif %}
 DynamicUser=yes
+{% if common_app_user is defined %}
+User={{ common_app_user }}
+{% endif %}
 StateDirectory={{ state_directory }}
 WorkingDirectory=%S/{{ state_directory }}
 {% if common_app_supplementary_groups | default([]) %}
@@ -18,6 +26,9 @@ ReadOnlyPaths={{ path | replace('%', '%%') | to_json(ensure_ascii=false) }}
 {% endfor %}
 {% for path in common_app_read_write_paths | default([]) %}
 ReadWritePaths={{ path | replace('%', '%%') | to_json(ensure_ascii=false) }}
+{% endfor %}
+{% for path in common_app_inaccessible_paths | default([]) %}
+InaccessiblePaths={{ path | replace('%', '%%') | to_json(ensure_ascii=false) }}
 {% endfor %}
 {% if common_app_shared_tmp | default(false) %}
 RuntimeDirectory=crawler-{{ common_app_name }}

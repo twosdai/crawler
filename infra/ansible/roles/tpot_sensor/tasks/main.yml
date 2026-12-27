@@ -1,4 +1,13 @@
 ---
+- name: Map the Cowrie container owner for the unprivileged shipper
+  ansible.builtin.user:
+    name: crawler-cowrie
+    uid: 2000
+    system: true
+    create_home: false
+    shell: /usr/sbin/nologin
+  when: "'shipper' in (crawler_go_binaries | default({})).get(arch, {})"
+
 - name: Create T-Pot sensor runtime directories
   ansible.builtin.file:
     path: "{{ item.path }}"
@@ -42,12 +51,15 @@
   vars:
     common_app_name: shipper
     common_app_after: crawler-sensor.service
-    common_app_args:
-      - "-spool={{ crawler_tpot_root }}/cowrie/downloads"
-      - -dest=.
-      - "-sensor={{ inventory_hostname }}"
-      - "-region={{ location | default('') }}"
-      - -once=false
-      - "-metrics-addr={{ wg_ip }}:9104"
+    common_app_user: crawler-cowrie
+    common_app_inaccessible_paths:
+      - "{{ crawler_tpot_root }}/cowrie/keys"
+      - "{{ crawler_tpot_root }}/cowrie/log"
+      - "{{ crawler_tpot_root }}/elasticpot"
+    common_app_artifact_credentials: "{{ crawler_artifacts_s3_enabled }}"
+    common_app_args: >-
+      {{ ['-spool=' ~ crawler_tpot_root ~ '/cowrie/downloads', '-sensor=' ~ inventory_hostname,
+          '-region=' ~ (location | default('')), '-once=false', '-metrics-addr=' ~ wg_ip ~ ':9104']
+         + (crawler_artifacts_s3_args if crawler_artifacts_s3_enabled else ['-dest=.']) }}
     common_app_read_only_paths:
       - "{{ crawler_tpot_root }}/cowrie/downloads"

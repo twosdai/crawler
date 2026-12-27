@@ -23,6 +23,29 @@
 - name: Apply the kernel setting before starting Elasticsearch
   ansible.builtin.meta: flush_handlers
 
+- name: Create the read-only group for forwarded Cowrie logs
+  ansible.builtin.group:
+    name: crawler-cowrie
+    system: true
+
+- name: Create the forwarded Cowrie log directory
+  ansible.builtin.file:
+    path: "{{ crawler_tpot_root }}/forwarded-cowrie"
+    state: directory
+    owner: '2000'
+    group: crawler-cowrie
+    mode: '2750'
+
+- name: Configure forwarding from the Hive HTTP pipeline
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "{{ crawler_root }}/hive/{{ item }}"
+    mode: '0644'
+  loop:
+    - pipelines.yml
+    - http_input_cowrie.conf
+  register: tpot_hive_forwarding
+
 - name: Configure T-Pot Hive containers
   ansible.builtin.template:
     src: docker-compose.yml.j2
@@ -43,7 +66,7 @@
     tasks_from: compose
   vars:
     common_compose_name: hive
-    common_compose_changed: "{{ tpot_hive_compose.changed or tpot_hive_kibana.changed }}"
+    common_compose_changed: "{{ tpot_hive_compose.changed or tpot_hive_kibana.changed or tpot_hive_forwarding.changed }}"
 
 - name: Provision the Go sessionizer
   ansible.builtin.include_role:
@@ -52,8 +75,9 @@
   vars:
     common_app_name: sessionizer
     common_app_after: crawler-hive.service
-    common_app_args:
-      - "-spool-dir={{ crawler_sessionizer_spool_dir | default('.') }}"
-      - -once=false
-      - "-metrics-addr={{ wg_ip }}:9102"
-    common_app_read_only_paths: "{{ [crawler_sessionizer_spool_dir] if crawler_sessionizer_spool_dir is defined else [] }}"
+    common_app_args: >-
+      {{ ['-once=false', '-metrics-addr=' ~ wg_ip ~ ':9102']
+         + (['-spool-dir=' ~ crawler_sessionizer_spool_dir] if crawler_sessionizer_spool_dir is defined
+            else ['-cowrie=' ~ crawler_tpot_root ~ '/forwarded-cowrie/cowrie.jsonl', '-state-file=cowrie.checkpoint']) }}
+    common_app_supplementary_groups: [crawler-cowrie]
+    common_app_read_only_paths: "{{ [crawler_sessionizer_spool_dir | default(crawler_tpot_root ~ '/forwarded-cowrie')] }}"

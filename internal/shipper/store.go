@@ -217,6 +217,58 @@ func (s *S3HTTPStore) Exists(ctx context.Context, key string) (bool, error) {
 	}
 }
 
+// GetEncryptedArtifact downloads the encrypted object addressed by the plaintext digest.
+func (s *S3HTTPStore) GetEncryptedArtifact(ctx context.Context, prefix string, encryptionKey []byte, digest string) (string, []byte, error) {
+	digest = strings.ToLower(strings.TrimSpace(digest))
+	if decoded, err := hex.DecodeString(digest); err != nil || len(decoded) != sha256.Size {
+		return "", nil, errors.New("invalid artifact SHA-256")
+	}
+	if len(encryptionKey) != aes256KeySize {
+		return "", nil, errors.New("an AES-256 encryption key is required for S3 artifacts")
+	}
+	key := ObjectKeyForDigest(prefix, encryptionKey, digest)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.objectURL(key), nil)
+	if err != nil {
+		return "", nil, err
+	}
+	s.signRequest(req, nil)
+	resp, err := s.client.Do(req)
+	if err != nil {
+		return "", nil, fmt.Errorf("s3 get %q: %w", key, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode == http.StatusNotFound {
+		return "", nil, os.ErrNotExist
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", nil, fmt.Errorf("s3 get %q returned status %d", key, resp.StatusCode)
+	}
+	if resp.Header.Get("X-Amz-Meta-Encrypted") != "aes-256-gcm" {
+		return "", nil, errors.New("S3 artifact is not marked encrypted")
+	}
+	const maxCiphertext = defaultMaxFileSizeBytes + 28 // 12-byte GCM nonce and 16-byte tag
+	ciphertext, err := io.ReadAll(io.LimitReader(resp.Body, maxCiphertext+1))
+	if err != nil {
+		return "", nil, fmt.Errorf("read S3 artifact: %w", err)
+	}
+	if int64(len(ciphertext)) > maxCiphertext {
+		return "", nil, errors.New("S3 artifact exceeds the size limit")
+	}
+	raw, err := DecryptPayload(encryptionKey, ciphertext)
+	if err != nil {
+		return "", nil, err
+	}
+	sum := sha256.Sum256(raw)
+	if hex.EncodeToString(sum[:]) != digest {
+		return "", nil, errors.New("S3 artifact SHA-256 does not match")
+	}
+	name := path.Base(resp.Header.Get("X-Amz-Meta-Original-Name"))
+	if name == "." || name == "/" || name == ".." {
+		name = digest
+	}
+	return name, raw, nil
+}
+
 // Put sends a signed PUT request with metadata headers to upload the object.
 func (s *S3HTTPStore) Put(ctx context.Context, key string, data []byte, meta ObjectMetadata) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPut, s.objectURL(key), bytes.NewReader(data))

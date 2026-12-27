@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
+	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
@@ -15,6 +17,7 @@ import (
 )
 
 func main() {
+	var s3 shipper.S3Options
 	var (
 		spoolDir    = flag.String("spool", "", "honeypot artifact spool directory to watch")
 		destDir     = flag.String("dest", "", "local object store destination directory")
@@ -27,23 +30,18 @@ func main() {
 		region      = flag.String("region", "", "region label for sensor heartbeat metrics")
 		metricsAddr = flag.String("metrics-addr", "", "optional HTTP address for /metrics and /healthz")
 	)
+	s3.BindFlags(flag.CommandLine)
 	flag.Parse()
 
 	logger := observability.NewServiceLogger(os.Stdout, "crawler-shipper", observability.ParseLogLevel(os.Getenv("LOG_LEVEL")))
-	if *spoolDir == "" || *destDir == "" {
-		logger.Error("both -spool and -dest flags are required")
+	if *spoolDir == "" {
+		logger.Error("-spool is required")
 		os.Exit(2)
 	}
 
-	key, err := shipper.LoadEncryptionKey(*keyFile)
+	store, key, err := openStore(*destDir, *keyFile, s3, nil)
 	if err != nil {
-		logger.Error("load encryption key failed", "error", err)
-		os.Exit(2)
-	}
-
-	store, err := shipper.NewLocalStore(*destDir)
-	if err != nil {
-		logger.Error("init local store failed", "error", err)
+		logger.Error("init artifact store failed", "error", err)
 		os.Exit(1)
 	}
 
@@ -87,4 +85,20 @@ func main() {
 		logger.Error("shipper stopped with error", "error", err)
 		os.Exit(1)
 	}
+}
+
+func openStore(dest, keyFile string, s3 shipper.S3Options, client *http.Client) (shipper.ObjectStore, []byte, error) {
+	if (dest != "") == s3.Enabled() {
+		return nil, nil, errors.New("configure exactly one of -dest or S3")
+	}
+	if s3.Enabled() {
+		store, key, err := s3.Open(keyFile, client)
+		return store, key, err
+	}
+	key, err := shipper.LoadEncryptionKey(keyFile)
+	if err != nil {
+		return nil, nil, err
+	}
+	store, err := shipper.NewLocalStore(dest)
+	return store, key, err
 }
