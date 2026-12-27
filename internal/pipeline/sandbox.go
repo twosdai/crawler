@@ -21,6 +21,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/twosdai/crawler/internal/storage"
 )
 
 // PayloadFormat identifies the detected binary or script type of an artifact.
@@ -40,22 +42,23 @@ const (
 
 // StaticAnalysisResult contains the triage, decompilation/deobfuscation, and IOC output for one payload.
 type StaticAnalysisResult struct {
-	SHA256              string        `json:"sha256"`
-	Filename            string        `json:"filename,omitempty"`
-	SizeBytes           int64         `json:"size_bytes"`
-	Format              PayloadFormat `json:"format"`
-	Architecture        string        `json:"architecture,omitempty"`
-	Entropy             float64       `json:"entropy"`
-	Sections            []string      `json:"sections,omitempty"`
-	Imports             []string      `json:"imports,omitempty"`
-	Strings             []string      `json:"strings,omitempty"`
-	RuleMatches         []string      `json:"rule_matches,omitempty"`
-	DecompilerUsed      string        `json:"decompiler_used"`
-	DecompiledCode      string        `json:"decompiled_code,omitempty"`
-	DeobfuscationLayers int           `json:"deobfuscation_layers,omitempty"`
-	IOCs                IOCSet        `json:"iocs"`
-	SandboxIsolated     bool          `json:"sandbox_isolated"`
-	Warnings            []string      `json:"warnings,omitempty"`
+	SHA256              string             `json:"sha256"`
+	Filename            string             `json:"filename,omitempty"`
+	SizeBytes           int64              `json:"size_bytes"`
+	Format              PayloadFormat      `json:"format"`
+	Architecture        string             `json:"architecture,omitempty"`
+	Entropy             float64            `json:"entropy"`
+	Sections            []string           `json:"sections,omitempty"`
+	Imports             []string           `json:"imports,omitempty"`
+	Strings             []string           `json:"strings,omitempty"`
+	RuleMatches         []string           `json:"rule_matches,omitempty"`
+	DecompilerUsed      string             `json:"decompiler_used"`
+	DecompiledCode      string             `json:"decompiled_code,omitempty"`
+	Functions           []storage.Function `json:"functions,omitempty"`
+	DeobfuscationLayers int                `json:"deobfuscation_layers,omitempty"`
+	IOCs                IOCSet             `json:"iocs"`
+	SandboxIsolated     bool               `json:"sandbox_isolated"`
+	Warnings            []string           `json:"warnings,omitempty"`
 	// Incomplete marks a result that must not be cached because a scan did not run.
 	Incomplete bool `json:"incomplete,omitempty"`
 }
@@ -79,7 +82,7 @@ type SandboxConfig struct {
 func DefaultSandboxConfig() SandboxConfig {
 	return SandboxConfig{
 		DockerBinary: "docker",
-		GhidraImage:  "crawler/sandbox-ghidra:12.2-1",
+		GhidraImage:  "crawler/sandbox-ghidra:12.2-2",
 		RizinImage:   "crawler/sandbox-rizin:0.9.1-1",
 		JadxImage:    "crawler/sandbox-jadx:1.5.7-1",
 		YaraImage:    "crawler/sandbox-yara:4.2.3-1",
@@ -130,8 +133,9 @@ func isPinnedImage(image string) bool {
 
 // SandboxResult is returned by an isolated decompilation run.
 type SandboxResult struct {
-	Tool   string
-	Output string
+	Tool      string
+	Output    string
+	Functions []storage.Function
 }
 
 // SandboxRunner executes binary decompilation inside an isolated, network-disabled environment.
@@ -356,7 +360,7 @@ func (r *DockerSandboxRunner) Decompile(ctx context.Context, format PayloadForma
 			"analyzeHeadless", "/tmp/ghidra_proj", "sample",
 			"-import", "/input/" + safeName,
 			"-scriptPath", "/opt/crawler/scripts",
-			"-postScript", "ExportDecompiledC.java", "/output/decompiled.c",
+			"-postScript", "ExportDecompiledC.java", "/output/decompiled.c", "/output/functions.jsonl",
 			"-deleteProject",
 		}
 		out, err := r.runContainer(runCtx, inputDir, outputDir, r.cfg.GhidraImage, ghidraCmd)
@@ -364,7 +368,8 @@ func (r *DockerSandboxRunner) Decompile(ctx context.Context, format PayloadForma
 			// analyzeHeadless exits zero even when a script fails.
 			fileOut, readErr := os.ReadFile(filepath.Join(outputDir, "decompiled.c"))
 			if readErr == nil && len(fileOut) > 0 {
-				return SandboxResult{Tool: "ghidra", Output: string(fileOut)}, nil
+				return SandboxResult{Tool: "ghidra", Output: string(fileOut),
+					Functions: readFunctions(filepath.Join(outputDir, "functions.jsonl"))}, nil
 			}
 			err = fmt.Errorf("no decompiled output: %s", tail(out, 2048))
 		}
@@ -574,6 +579,7 @@ func (a *StaticAnalyzer) analyze(ctx context.Context, filename string, data []by
 			} else {
 				res.DecompilerUsed = sbRes.Tool
 				res.DecompiledCode = sbRes.Output
+				res.Functions = sbRes.Functions
 				res.SandboxIsolated = true
 				corpus.WriteString(sbRes.Output)
 				corpus.WriteByte('\n')

@@ -251,6 +251,14 @@ type OpenAICompatibleConfig struct {
 	MaxPromptBytes     int
 	MaxDecompiledBytes int
 	DailyTokenBudget   int64
+	// Ledger persists the daily budget; nil keeps it in memory.
+	Ledger TokenLedger
+}
+
+// TokenLedger records daily token usage against a limit.
+type TokenLedger interface {
+	Reserve(ctx context.Context, day time.Time, tokens, limit int64) (bool, error)
+	Adjust(ctx context.Context, day time.Time, delta int64) error
 }
 
 const (
@@ -274,6 +282,7 @@ type OpenAICompatibleProvider struct {
 	budgetDay       time.Time
 	budgetUsed      int64
 	fallback        MockAIProvider
+	ledger          TokenLedger
 }
 
 // NewOpenAICompatibleProvider creates a validated OpenAICompatibleProvider.
@@ -332,6 +341,7 @@ func NewOpenAICompatibleProvider(cfg OpenAICompatibleConfig) (*OpenAICompatibleP
 		tokenBudget:     cfg.DailyTokenBudget,
 		promptLimit:     cfg.MaxPromptBytes,
 		decompiledLimit: cfg.MaxDecompiledBytes,
+		ledger:          cfg.Ledger,
 	}, nil
 }
 
@@ -383,7 +393,19 @@ func (p *OpenAICompatibleProvider) AnalyzeAttack(ctx context.Context, req AIAnal
 	return result, nil
 }
 
+// ErrTokenBudget reports that the daily token cap would be exceeded.
+var ErrTokenBudget = errLLMBudget
+
 var errLLMBudget = errors.New("llm daily token budget exhausted")
+
+// CompleteText sends one plain-text chat completion within the daily token budget.
+func (p *OpenAICompatibleProvider) CompleteText(ctx context.Context, instructions string, input []byte, maxTokens int) (string, error) {
+	content, _, err := p.complete(ctx, instructions, input, maxTokens, false)
+	if err == nil && strings.TrimSpace(content) == "" {
+		err = errors.New("llm response was empty")
+	}
+	return content, err
+}
 
 type completionUsage struct {
 	prompt, completion int
@@ -391,13 +413,14 @@ type completionUsage struct {
 }
 
 func (p *OpenAICompatibleProvider) completeJSON(ctx context.Context, instructions string, input []byte, maxTokens int) (string, completionUsage, error) {
+	return p.complete(ctx, instructions, input, maxTokens, true)
+}
+
+func (p *OpenAICompatibleProvider) complete(ctx context.Context, instructions string, input []byte, maxTokens int, jsonObject bool) (string, completionUsage, error) {
 	var usage completionUsage
 	body := map[string]any{
 		"model":      p.model,
 		"max_tokens": maxTokens,
-		"response_format": map[string]string{
-			"type": "json_object",
-		},
 		"messages": []map[string]string{
 			{
 				"role":    "system",
@@ -408,6 +431,9 @@ func (p *OpenAICompatibleProvider) completeJSON(ctx context.Context, instruction
 				"content": string(input),
 			},
 		},
+	}
+	if jsonObject {
+		body["response_format"] = map[string]string{"type": "json_object"}
 	}
 	bodyBytes, err := json.Marshal(body)
 	if err != nil {
@@ -422,7 +448,12 @@ func (p *OpenAICompatibleProvider) completeJSON(ctx context.Context, instruction
 	httpReq.Header.Set("Authorization", "Bearer "+p.apiKey)
 
 	reserved := int64(len(instructions) + len(input) + 128 + maxTokens)
-	day, ok := p.reserveTokens(time.Now(), reserved)
+	day, ok := time.Now().UTC().Truncate(24*time.Hour), false
+	if p.ledger == nil {
+		day, ok = p.reserveTokens(time.Now(), reserved)
+	} else if ok, err = p.ledger.Reserve(ctx, day, reserved, p.tokenBudget); err != nil {
+		return "", usage, err
+	}
 	if !ok {
 		return "", usage, errLLMBudget
 	}
@@ -457,7 +488,15 @@ func (p *OpenAICompatibleProvider) completeJSON(ctx context.Context, instruction
 	}
 	if reported := envelope.Usage; reported != nil && reported.PromptTokens > 0 && reported.CompletionTokens >= 0 {
 		usage.prompt, usage.completion = reported.PromptTokens, reported.CompletionTokens
-		p.reconcileTokens(day, reserved, int64(usage.prompt), int64(usage.completion))
+		if p.ledger == nil {
+			p.reconcileTokens(day, reserved, int64(usage.prompt), int64(usage.completion))
+		} else {
+			const most = 1 << 40
+			actual := min(int64(usage.prompt), most) + min(int64(usage.completion), most)
+			if err := p.ledger.Adjust(context.WithoutCancel(ctx), day, actual-reserved); err != nil {
+				return "", usage, fmt.Errorf("record llm usage: %w", err)
+			}
+		}
 	}
 	if len(envelope.Choices) == 0 {
 		return "", usage, errors.New("llm response contained no choices")
@@ -591,6 +630,10 @@ func (a AIAnalyzerAdapter) Analyze(ctx context.Context, replay []byte) ([]byte, 
 
 func sanitizeAIRequestForExternal(req AIAnalysisRequest) AIAnalysisRequest {
 	sanitized := req
+	sanitized.Payloads = append([]StaticAnalysisResult(nil), req.Payloads...)
+	for i := range sanitized.Payloads {
+		sanitized.Payloads[i].Functions = nil
+	}
 	if len(req.Timeline.Credentials) > 0 {
 		creds := make([]CredentialAttempt, len(req.Timeline.Credentials))
 		for i, c := range req.Timeline.Credentials {

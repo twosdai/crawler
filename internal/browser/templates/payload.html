@@ -1,0 +1,17 @@
+{{template "head" .}}
+<h2>{{.Payload.SHA256}}</h2>
+<p>{{.Payload.FileType}} · {{.Payload.SizeBytes}} bytes{{range .Payload.YARAHits}} · {{.}}{{end}} · seen in {{len .Payload.Attacks}} session(s)</p>
+{{if .Total}}
+{{if .Reconstructed}}<p><em>Functions reconstructed from the stored decompiler text; addresses and calls may be incomplete.</em></p>{{end}}
+<form method="get" action="/payload/{{.Payload.SHA256}}"><input name="q" value="{{.Query}}" placeholder="search functions"> <button>Search</button> {{len .Functions}} of {{.Total}} functions</form>
+<table>
+<tr><th>Function</th><th>Address</th><th>Calls</th></tr>
+{{$sha := .Payload.SHA256}}{{range .Functions}}<tr><td><a href="{{functionURL $sha .Name}}">{{.Name}}</a></td><td>{{.Address}}</td><td>{{len .Callees}}</td></tr>
+{{else}}<tr><td colspan="3">No function matches.</td></tr>{{end}}
+</table>
+{{else if .Payload.DecompiledSummary}}
+<p><em>No function index for this payload; showing the stored listing.</em></p>
+<pre>{{.Payload.DecompiledSummary}}</pre>
+{{else}}<p>No decompiled output is stored for this payload.</p>{{end}}
+{{template "ask" .}}
+{{template "foot" .}}

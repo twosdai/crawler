@@ -1,0 +1,16 @@
+{{template "head" .}}
+<p><a href="/payload/{{.Payload.SHA256}}">← {{.Payload.SHA256}}</a></p>
+<h2>{{.Selected.Name}} <small>{{.Selected.Address}}</small></h2>
+<div class="columns">
+<section>
+<pre>{{range .Code}}{{if .URL}}<a href="{{.URL}}">{{.Text}}</a>{{else}}{{.Text}}{{end}}{{end}}</pre>
+{{template "ask" .}}
+</section>
+<aside>
+<h3>Calls</h3>
+<ul>{{range .Callees}}<li>{{if .URL}}<a href="{{.URL}}">{{.Name}}</a>{{else}}{{.Name}}{{end}}</li>{{else}}<li>none</li>{{end}}</ul>
+<h3>Called by</h3>
+<ul>{{range .Callers}}<li><a href="{{.URL}}">{{.Name}}</a></li>{{else}}<li>none</li>{{end}}</ul>
+</aside>
+</div>
+{{template "foot" .}}

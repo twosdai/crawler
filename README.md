@@ -8,6 +8,7 @@ Crawler is a Go foundation for a distributed T-Pot honeypot platform. The local 
 | --- | --- |
 | `cmd/api`, `internal/api` | Query API for attacks, timelines, analysis, payloads and trends |
 | `cmd/sessionizer`, `cmd/worker`, `internal/pipeline` | Cowrie session grouping, persistent queue, replay and analysis |
+| `cmd/browser`, `internal/browser` | VPN-only malware browser: functions, call navigation and AI questions |
 | `cmd/shipper`, `internal/shipper` | Artifact shipping and local object storage |
 | `internal/observability`, `observability` | Structured logs, metrics, scrape configs and Grafana dashboards |
 | `infra/tofu`, `infra/ansible` | Hetzner Cloud configuration and sensor provisioning scaffolds |
@@ -36,6 +37,9 @@ results from TimescaleDB, not from demo seed data.
   **Crawler** dashboards for metrics, or select **Loki** in **Explore** and query
   `{job="crawler",service=~"crawler-(api|worker|shipper|sessionizer)"}` for logs.
   Allow a few seconds for Prometheus scrapes and Promtail file discovery.
+- [Malware browser](http://127.0.0.1:8090): create a Grafana user named `daniel`
+  (Administration → Users), then sign in with it. AI questions stay off without
+  an `llm-api-key` systemd credential.
 - [Alertmanager](http://127.0.0.1:9093) shows local alert state; no notifications are configured.
 
 The stack publishes only loopback ports, creates no cloud resources, and leaves

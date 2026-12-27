@@ -58,6 +58,23 @@ type PayloadDetail struct {
 	YARAHits          []string `json:"yara_hits"`
 	Attacks           []Attack `json:"attacks"`
 	RawObjectKey      string   `json:"raw_object_key,omitempty"`
+	// Functions is written with the payload and read through PayloadFunctions.
+	Functions []Function `json:"-"`
+}
+
+type Function struct {
+	Name    string   `json:"name"`
+	Address string   `json:"address"`
+	Callees []string `json:"callees"`
+	Code    string   `json:"code"`
+}
+
+type PayloadSummary struct {
+	Payload
+	YARAHits      []string
+	FunctionCount int
+	Decompiled    bool
+	LastSeen      time.Time
 }
 
 type AttackFilter struct {

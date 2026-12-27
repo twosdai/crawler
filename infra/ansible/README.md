@@ -107,10 +107,10 @@ documentation-only public addresses; it is not a deployment inventory.
    starting TimescaleDB, Redis, Prometheus, Loki and Grafana.
 4. Optionally supply controller paths under `crawler_go_binaries`, keyed
    by architecture (`arm64` or `amd64`) and app name (`sessionizer`,
-   `shipper`, `api`, `worker`). Pass application-specific settings as
+   `shipper`, `api`, `worker`, `browser`). Pass application-specific settings as
    systemd environment-file text under `crawler_go_environment` keyed
    by app name. The API listens on loopback port 8080 behind the existing
-   private proxy. The API, sessionizer and worker need `DATABASE_URL` for
+   private proxy. The API, browser, sessionizer and worker need `DATABASE_URL` for
    the platform's WireGuard PostgreSQL address.
    Sensors forward Cowrie to Hive's existing private Logstash HTTP input.
    Hive writes Cowrie events to `hive/forwarded-cowrie/cowrie.jsonl` beneath
@@ -164,6 +164,35 @@ documentation-only public addresses; it is not a deployment inventory.
    The separate root-only wrapper configured by `crawler_analysis_image`
    is not used by the Go service.
 
+## Malware browser
+
+Supplying a `browser` binary runs `crawler-browser` on the platform host at
+`http://<platform-wg-ip>:8090/`, reachable only by the admin and
+`dashboard_vpn_peers` addresses. Set `crawler_go_environment.browser` to the
+`DATABASE_URL` line used by the API. Sign in with the Grafana login `daniel`
+(create that user in Grafana first); no other login is accepted.
+
+AI questions are off until `crawler_browser_ai_enabled: true` and
+`crawler_browser_llm_api_key` are in the operator vault. The key is stored only
+as a host-encrypted systemd credential. Override
+`crawler_browser_llm_endpoint`, `crawler_browser_llm_model` and
+`crawler_browser_ai_daily_token_budget` as needed. The browser's daily cap is
+kept in the database and is separate from the worker's.
+
+Function navigation needs the `crawler/sandbox-ghidra:12.2-2` image on the
+worker. To index binaries analyzed earlier, run once on the worker, with the
+worker's `DATABASE_URL`, S3 flags and credentials:
+
+```sh
+systemd-run --wait --pipe -p DynamicUser=yes -p SupplementaryGroups=docker \
+  -p RuntimeDirectory=crawler-backfill -p Environment=TMPDIR=/run/crawler-backfill \
+  -p EnvironmentFile=/etc/crawler/worker.env \
+  -p LoadCredentialEncrypted=s3-access-key:/etc/credstore.encrypted/crawler-worker-s3-access-key \
+  -p LoadCredentialEncrypted=s3-secret-key:/etc/credstore.encrypted/crawler-worker-s3-secret-key \
+  -p LoadCredentialEncrypted=shipper-key:/etc/credstore.encrypted/crawler-worker-shipper-key \
+  /usr/local/bin/crawler-worker -sandbox -backfill-functions -s3-endpoint=<endpoint> -s3-region=fsn1 -s3-bucket=crawler-artifacts
+```
+
 ## Verify before considering sensor rollout
 
 For dashboard-only VPN access, set `dashboard_vpn_peers` in the operator
@@ -172,7 +201,7 @@ vars file passed to Ansible. It defaults to an empty list. Supply a
 a CIDR suffix) for each operator. Use keys and addresses distinct from all
 other peers, including the admin and mesh hosts. Keep actual peer entries
 out of the repository. Ansible configures these peers on Platform and Hive
-only. They can reach Grafana on Platform and Kibana on Hive, but not the
+only. They can reach Grafana and the malware browser on Platform and Kibana on Hive, but not the
 other overlay services. Changing the WireGuard configuration uses the
 existing WireGuard restart handler.
 

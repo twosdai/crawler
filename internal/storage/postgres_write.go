@@ -90,6 +90,11 @@ func (s *PostgresStore) SaveAttackReport(ctx context.Context, report AttackRepor
 			p.SHA256, p.SizeBytes, p.FileType, p.DecompiledSummary, textArray(p.YARAHits), p.RawObjectKey, p.isHashOnly()); err != nil {
 			return fmt.Errorf("save payload: %w", err)
 		}
+		if len(p.Functions) > 0 {
+			if err := writeFunctions(ctx, tx, p.SHA256, p.Functions); err != nil {
+				return err
+			}
+		}
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO attack_payloads (attack_id, payload_sha256) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
 			a.ID, p.SHA256); err != nil {

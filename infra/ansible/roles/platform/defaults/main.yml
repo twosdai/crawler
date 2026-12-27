@@ -1,0 +1,5 @@
+---
+crawler_browser_ai_enabled: false  # noqa var-naming[no-role-prefix]
+crawler_browser_llm_endpoint: https://openrouter.ai/api/v1  # noqa var-naming[no-role-prefix]
+crawler_browser_llm_model: openai/gpt-4o-mini  # noqa var-naming[no-role-prefix]
+crawler_browser_ai_daily_token_budget: 100000  # noqa var-naming[no-role-prefix]

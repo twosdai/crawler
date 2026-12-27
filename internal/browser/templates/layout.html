@@ -1,0 +1,41 @@
+{{define "head"}}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Title}} · crawler malware browser</title>
+<style>
+body { font: 14px/1.45 system-ui, sans-serif; margin: 0; background: #111418; color: #dde3ea; }
+header { display: flex; justify-content: space-between; align-items: center; padding: 8px 20px; background: #1b2027; }
+main { padding: 12px 20px; }
+a { color: #6cb6ff; }
+table { border-collapse: collapse; width: 100%; }
+th, td { text-align: left; padding: 4px 10px 4px 0; border-bottom: 1px solid #2a313b; overflow-wrap: anywhere; }
+pre { background: #0b0d10; padding: 12px; overflow: auto; border-radius: 6px; }
+.answer { white-space: pre-wrap; background: #16261c; padding: 12px; border-radius: 6px; }
+.error { color: #ff8f8f; }
+input, textarea, button { font: inherit; background: #0b0d10; color: inherit; border: 1px solid #3a4350; border-radius: 4px; padding: 6px; }
+textarea { width: 100%; box-sizing: border-box; }
+.columns { display: flex; gap: 20px; align-items: flex-start; }
+.columns > section { flex: 1; min-width: 0; }
+.columns > aside { width: 260px; overflow-wrap: anywhere; }
+</style>
+</head>
+<body>
+<header><strong><a href="/">Malware browser</a></strong>{{if .LoggedIn}}<form method="post" action="/logout"><button>Sign out</button></form>{{end}}</header>
+<main>
+{{end}}
+
+{{define "foot"}}</main>
+</body>
+</html>
+{{end}}
+
+{{define "ask"}}<h3>Ask AI about {{if .Selected}}this function{{else}}this binary{{end}}</h3>
+{{if .AIEnabled}}<form method="post" action="/payload/{{.Payload.SHA256}}/ask#answer">
+<input type="hidden" name="name" value="{{if .Selected}}{{.Selected.Name}}{{end}}">
+<textarea name="question" rows="3" maxlength="1000" required placeholder="What does this do?">{{.Question}}</textarea>
+<button>Ask</button> <small>model: {{.Model}}</small>
+</form>{{else}}<p>AI questions are not configured.</p>{{end}}
+<div id="answer">{{if .Error}}<p class="error">{{.Error}}</p>{{end}}{{if .Answer}}<div class="answer">{{.Answer}}</div>{{end}}</div>
+{{end}}
