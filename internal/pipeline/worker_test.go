@@ -201,3 +201,22 @@ func TestDirArtifactLoaderVerifiesDigest(t *testing.T) {
 		t.Fatalf("expected os.ErrNotExist for mismatched digest file, got %v", err)
 	}
 }
+
+func TestOpenAICompatibleProviderRejectsRedirects(t *testing.T) {
+	redirSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://example.com/v1/chat/completions", http.StatusTemporaryRedirect)
+	}))
+	defer redirSrv.Close()
+	provider, err := NewOpenAICompatibleProvider(OpenAICompatibleConfig{
+		Endpoint: redirSrv.URL,
+		APIKey:   "test-key",
+		Model:    "gpt-test",
+		Client:   redirSrv.Client(),
+	})
+	if err != nil {
+		t.Fatalf("NewOpenAICompatibleProvider: %v", err)
+	}
+	if _, err := provider.AnalyzeAttack(context.Background(), AIAnalysisRequest{}); err == nil {
+		t.Fatal("expected error when LLM endpoint redirects")
+	}
+}

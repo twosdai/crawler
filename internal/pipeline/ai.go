@@ -245,15 +245,20 @@ func NewOpenAICompatibleProvider(cfg OpenAICompatibleConfig) (*OpenAICompatibleP
 	if strings.TrimSpace(cfg.Model) == "" {
 		return nil, errors.New("llm model must not be blank")
 	}
-	client := cfg.Client
-	if client == nil {
-		client = &http.Client{Timeout: 60 * time.Second}
+	var client http.Client
+	if cfg.Client != nil {
+		client = *cfg.Client
+	} else {
+		client = http.Client{Timeout: 60 * time.Second}
+	}
+	client.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
+		return errors.New("redirects are not allowed for llm provider requests")
 	}
 	return &OpenAICompatibleProvider{
 		endpoint: strings.TrimRight(cfg.Endpoint, "/"),
 		apiKey:   cfg.APIKey,
 		model:    cfg.Model,
-		client:   client,
+		client:   &client,
 	}, nil
 }
 
