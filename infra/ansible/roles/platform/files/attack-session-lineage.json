@@ -79,12 +79,18 @@
     {
       "id": 4,
       "title": "Files & Payloads",
-      "description": "Linked payload records only. Object keys are shown when populated by the capture pipeline.",
+      "description": "Linked payload records, stored YARA/triage matches, and the first 2,000 characters of decompiler output. Object keys appear when stored.",
       "type": "table",
       "gridPos": { "x": 0, "y": 25, "w": 24, "h": 7 },
       "datasource": { "type": "grafana-postgresql-datasource", "uid": "crawler-timescaledb" },
+      "fieldConfig": { "defaults": {}, "overrides": [
+        { "matcher": { "id": "byName", "options": "decompiled_preview" }, "properties": [
+          { "id": "custom.inspect", "value": true },
+          { "id": "custom.wrapText", "value": true }
+        ] }
+      ] },
       "targets": [
-        { "refId": "A", "editorMode": "code", "format": "table", "rawQuery": true, "rawSql": "SELECT p.sha256, p.size_bytes, p.file_type, NULLIF(p.raw_object_key, '') AS object_key FROM public.attack_payloads ap JOIN public.payloads p ON p.sha256 = ap.payload_sha256 WHERE ap.attack_id = ANY(ARRAY[${attack_id:sqlstring}]::text[]) ORDER BY p.sha256" }
+        { "refId": "A", "editorMode": "code", "format": "table", "rawQuery": true, "rawSql": "SELECT p.sha256, p.size_bytes, p.file_type, array_to_string(p.yara_hits, ', ') AS yara_hits, NULLIF(left(p.decompiled_summary, 2000), '') AS decompiled_preview, NULLIF(p.raw_object_key, '') AS object_key FROM public.attack_payloads ap JOIN public.payloads p ON p.sha256 = ap.payload_sha256 WHERE ap.attack_id = ANY(ARRAY[${attack_id:sqlstring}]::text[]) ORDER BY p.sha256" }
       ]
     },
     {

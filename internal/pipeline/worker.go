@@ -354,7 +354,7 @@ func (o *Orchestrator) ProcessJob(ctx context.Context, job AnalysisJob) (Pipelin
 	report.AIAnalysis = &aiRes
 
 	incomplete := slices.ContainsFunc(payloadResults, func(p StaticAnalysisResult) bool { return p.Incomplete })
-	if len(timeline.Commands) > 0 && !incomplete {
+	if len(timeline.Commands) > 0 && !incomplete && !aiRes.budgetFallback {
 		if aiJSON, err := json.Marshal(aiRes); err == nil {
 			_ = o.Dedup.StoreSession(ctx, dedupKey, CachedSessionAnalysis{
 				CommandHashHex:     cmdHashHex,

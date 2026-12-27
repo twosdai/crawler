@@ -536,6 +536,15 @@ func (a *StaticAnalyzer) analyze(ctx context.Context, filename string, data []by
 	corpus.WriteString(strings.Join(res.Strings, "\n"))
 	corpus.WriteByte('\n')
 
+	if scanner, ok := a.Sandbox.(YaraScanner); ok {
+		matches, err := scanner.ScanYara(ctx, filename, data)
+		if err != nil {
+			res.Warnings = append(res.Warnings, err.Error())
+			res.Incomplete = true
+		}
+		res.RuleMatches = append(res.RuleMatches, matches...)
+	}
+
 	if isScriptFormat(format) {
 		started := time.Now()
 		deob := DeobfuscateScript(string(data))
@@ -579,14 +588,6 @@ func (a *StaticAnalyzer) analyze(ctx context.Context, filename string, data []by
 		if rule.re.MatchString(corpusText) {
 			res.RuleMatches = append(res.RuleMatches, rule.name)
 		}
-	}
-	if scanner, ok := a.Sandbox.(YaraScanner); ok {
-		matches, err := scanner.ScanYara(ctx, filename, data)
-		if err != nil {
-			res.Warnings = append(res.Warnings, err.Error())
-			res.Incomplete = true
-		}
-		res.RuleMatches = append(res.RuleMatches, matches...)
 	}
 	slices.Sort(res.RuleMatches)
 	res.RuleMatches = slices.Compact(res.RuleMatches)
