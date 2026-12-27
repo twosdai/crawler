@@ -19,6 +19,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -162,6 +163,10 @@ func defaultCommandExecutor(ctx context.Context, name string, args ...string) ([
 type DockerSandboxRunner struct {
 	cfg  SandboxConfig
 	exec CommandExecutor
+
+	mu             sync.Mutex
+	user           string
+	detectRootless bool
 }
 
 // NewDockerSandboxRunner creates a validated DockerSandboxRunner.
@@ -169,10 +174,11 @@ func NewDockerSandboxRunner(cfg SandboxConfig, executor CommandExecutor) (*Docke
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
+	r := &DockerSandboxRunner{cfg: cfg, exec: executor, user: sandboxUser()}
 	if executor == nil {
-		executor = defaultCommandExecutor
+		r.exec, r.detectRootless = defaultCommandExecutor, true
 	}
-	return &DockerSandboxRunner{cfg: cfg, exec: executor}, nil
+	return r, nil
 }
 
 // SandboxVersion returns a deterministic version identifier derived from SandboxConfig.
@@ -194,7 +200,7 @@ func (r *DockerSandboxRunner) BuildDockerArgs(containerName, inputDir, outputDir
 		"run", "--rm",
 		"--name", containerName,
 		"--pull=never",
-		"--user=" + sandboxUser(),
+		"--user=" + r.containerUser(),
 		"--network=" + r.cfg.NetworkMode,
 		"--read-only",
 		"--cap-drop=ALL",
@@ -218,6 +224,9 @@ func newSandboxContainerName() string {
 }
 
 func (r *DockerSandboxRunner) runContainer(runCtx context.Context, inputDir, outputDir, image string, toolCmd []string) ([]byte, error) {
+	if err := r.resolveUser(runCtx); err != nil {
+		return nil, err
+	}
 	name := newSandboxContainerName()
 	args := r.BuildDockerArgs(name, inputDir, outputDir, image, toolCmd)
 	out, err := r.exec(runCtx, r.cfg.DockerBinary, args...)
@@ -227,6 +236,31 @@ func (r *DockerSandboxRunner) runContainer(runCtx context.Context, inputDir, out
 		_, _ = r.exec(cleanupCtx, r.cfg.DockerBinary, "rm", "-f", name)
 	}
 	return out, err
+}
+
+// resolveUser switches to container root on a rootless daemon, where it is the only
+// uid that maps back to the worker's host user. A failed query is retried next run.
+func (r *DockerSandboxRunner) resolveUser(ctx context.Context) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.detectRootless {
+		return nil
+	}
+	out, err := r.exec(ctx, r.cfg.DockerBinary, "info", "--format", "{{.SecurityOptions}}")
+	if err != nil {
+		return fmt.Errorf("query docker daemon: %w: %s", err, tail(out, 512))
+	}
+	if strings.Contains(string(out), "name=rootless") {
+		r.user = "0:0"
+	}
+	r.detectRootless = false
+	return nil
+}
+
+func (r *DockerSandboxRunner) containerUser() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.user
 }
 
 // sandboxUser is the unprivileged uid:gid containers run as. It matches the worker

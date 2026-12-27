@@ -255,3 +255,42 @@ func TestFailedYaraScanIsNotCached(t *testing.T) {
 		t.Fatal("complete analysis was not cached")
 	}
 }
+
+func TestDockerSandboxRunnerUserMatchesDaemonMode(t *testing.T) {
+	for _, tc := range []struct{ name, options, want string }{
+		{"rootful", "[name=seccomp,profile=builtin name=cgroupns]", "--user=" + sandboxUser()},
+		{"rootless", "[name=seccomp,profile=builtin name=rootless name=cgroupns]", "--user=0:0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			infoCalls := 0
+			var runs [][]string
+			execFn := func(_ context.Context, _ string, args ...string) ([]byte, error) {
+				if args[0] != "info" {
+					runs = append(runs, args)
+					return nil, nil
+				}
+				infoCalls++
+				if infoCalls == 1 {
+					return nil, errors.New("daemon starting")
+				}
+				return []byte(tc.options), nil
+			}
+			runner, err := NewDockerSandboxRunner(DefaultSandboxConfig(), execFn)
+			if err != nil {
+				t.Fatal(err)
+			}
+			runner.detectRootless = true
+			if _, err := runner.ScanYara(context.Background(), "s", nil); err == nil || len(runs) != 0 {
+				t.Fatalf("err = %v, runs = %v", err, runs)
+			}
+			for range 2 {
+				if _, err := runner.ScanYara(context.Background(), "s", nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if infoCalls != 2 || len(runs) != 2 || !slices.Contains(runs[0], tc.want) || !slices.Contains(runs[1], tc.want) {
+				t.Errorf("info calls = %d, runs = %v, want %s", infoCalls, runs, tc.want)
+			}
+		})
+	}
+}
