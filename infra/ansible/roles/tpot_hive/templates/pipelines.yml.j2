@@ -2,7 +2,11 @@
   path.config: /etc/logstash/logstash.conf
   pipeline.ecs_compatibility: disabled
 - pipeline.id: http_input
-  path.config: /etc/logstash/http_input*.conf
+  path.config: /etc/logstash/http_input_cowrie.conf
   pipeline.ecs_compatibility: disabled
   pipeline.workers: 1
   pipeline.ordered: true
+- pipeline.id: tpot_elasticsearch
+  path.config: /etc/logstash/http_input_elasticsearch.conf
+  pipeline.ecs_compatibility: disabled
+  pipeline.workers: 1

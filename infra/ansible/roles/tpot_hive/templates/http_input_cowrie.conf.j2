@@ -1,3 +1,12 @@
+input {
+  http {
+    id => "tpot"
+    host => "0.0.0.0"
+    port => 64305
+    ecs_compatibility => disabled
+  }
+}
+
 output {
   if [type] == "Cowrie" and [eventid] =~ /^cowrie\./ and [session] {
     file {
@@ -7,4 +16,5 @@ output {
       flush_interval => 0
     }
   }
+  pipeline { send_to => "tpot_elasticsearch" }
 }

@@ -1,0 +1,33 @@
+input {
+  pipeline { address => "tpot_elasticsearch" }
+}
+
+filter {
+  if [type] == "Cowrie" {
+    if [sensor] {
+      mutate { copy => { "sensor" => "t-pot_hostname" } }
+    }
+    if ![dest_port] and [dst_port] {
+      mutate { copy => { "dst_port" => "dest_port" } }
+    }
+    if [dest_port] {
+      mutate { convert => { "dest_port" => "integer" } }
+    }
+    if [src_ip] and (![geoip][country_code2] or ![geoip][latitude] or ![geoip][longitude]) {
+      geoip {
+        source => "src_ip"
+        target => "geoip"
+        ecs_compatibility => disabled
+      }
+    }
+  }
+}
+
+output {
+  elasticsearch {
+    hosts => ["elasticsearch:9200"]
+    index => "logstash-%{+YYYY.MM.dd}"
+    template => "/etc/logstash/tpot-template.json"
+    template_overwrite => true
+  }
+}

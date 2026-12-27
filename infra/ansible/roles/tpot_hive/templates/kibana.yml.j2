@@ -1,4 +1,8 @@
 server.host: 0.0.0.0
+{% if crawler_tpot_web_htpasswd is defined %}
+server.basePath: /kibana
+server.rewriteBasePath: false
+{% endif %}
 elasticsearch.hosts: ["http://elasticsearch:9200"]
 xpack.reporting.roles.enabled: false
 elasticsearch.requestTimeout: 60000

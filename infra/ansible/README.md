@@ -87,6 +87,19 @@ documentation-only public addresses; it is not a deployment inventory.
    login to provision a TimescaleDB datasource with the restricted
    `grafana_lineage` database login. Grafana retains its WireGuard address and
    connects to the Compose database through a host-loopback-only port.
+   To enable the native T-Pot landing page and Live Attack Map on Hive,
+   set `crawler_tpot_web_htpasswd` to a vaulted Apache htpasswd file's
+   contents (use bcrypt hashes, e.g. `htpasswd -nB <username>`; do not
+   commit the hashes). Set `crawler_tpot_web_tls_cert_path` and
+   `crawler_tpot_web_tls_key_path` to absolute paths to existing files on
+   Hive. Use a certificate trusted by operator browsers and valid for the
+   Hive WireGuard address. The UI replaces the direct HTTP Kibana listener
+   with authenticated HTTPS on the same WireGuard address and port
+   (`https://<hive-wg-ip>:64297/`, `/map/`, and `/kibana/`). No other
+   native UI ports or Elasticsearch routes are published. Without these
+   opt-in settings, direct VPN-only Kibana remains available.
+   The Hive role restarts its Compose stack when its configuration changes,
+   so schedule the rollout for a brief Logstash intake interruption.
 3. On the platform host, verify the identity of the 200 GB attached volume
    against the inventory's `crawler_data_device` and prepare an ext4
    filesystem **only if the volume is new and empty**. The role never

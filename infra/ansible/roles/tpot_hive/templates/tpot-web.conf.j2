@@ -1,0 +1,75 @@
+user nginx;
+worker_processes auto;
+
+events {
+    worker_connections 768;
+}
+
+http {
+    include /etc/nginx/mime.types;
+    default_type application/octet-stream;
+    resolver 127.0.0.11 valid=30s;
+    server_tokens off;
+
+    server {
+        listen 64297 ssl;
+        ssl_protocols TLSv1.2 TLSv1.3;
+        ssl_certificate /etc/nginx/cert/nginx.crt;
+        ssl_certificate_key /etc/nginx/cert/nginx.key;
+
+        auth_basic "T-Pot";
+        auth_basic_user_file /etc/nginx/nginxpasswd;
+        root /var/lib/nginx/html;
+
+        set $kibana http://kibana:5601;
+        set $map_web http://map_web:64299;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Authorization "";
+
+        location = / {
+            sub_filter_once off;
+            sub_filter '<a href="/cyberchef/" class="link" target="_blank">Cyberchef</a>' '';
+            sub_filter '<a href="/elasticvue/" class="link" target="_blank">Elasticvue</a>' '';
+            sub_filter '<a href="/spiderfoot/" class="link" target="_blank">Spiderfoot</a>' '';
+            try_files /index.html =404;
+        }
+
+        location /assets/ {
+            try_files $uri =404;
+        }
+
+        location = /kibana {
+            return 302 /kibana/;
+        }
+
+        location /kibana/ {
+            rewrite ^/kibana(/.*)$ $1 break;
+            proxy_pass $kibana;
+        }
+
+        location = /map {
+            return 302 /map/;
+        }
+
+        location /map/ {
+            rewrite ^/map(/.*)$ $1 break;
+            proxy_pass $map_web;
+        }
+
+        location = /websocket {
+            proxy_pass $map_web;
+            proxy_http_version 1.1;
+            proxy_set_header Upgrade $http_upgrade;
+            proxy_set_header Connection "upgrade";
+            proxy_set_header Host $http_host;
+            proxy_set_header X-Forwarded-Proto $scheme;
+            proxy_set_header Authorization "";
+            proxy_read_timeout 7200s;
+        }
+
+        location / {
+            return 404;
+        }
+    }
+}
