@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/twosdai/crawler/internal/storage"
 )
 
 const (
@@ -54,7 +56,7 @@ func (s *PostgresDedupStore) StoreSession(ctx context.Context, hash [sha256.Size
 	}
 	entry.ModelVersion = normalizeVersion(entry.ModelVersion)
 	entry.SandboxVersion = normalizeVersion(entry.SandboxVersion)
-	data, err := json.Marshal(entry)
+	data, err := storage.MarshalJSONB(entry)
 	if err != nil {
 		return err
 	}
@@ -63,7 +65,7 @@ func (s *PostgresDedupStore) StoreSession(ctx context.Context, hash [sha256.Size
 		VALUES ($1, $2, $3, $4, $5)
 		ON CONFLICT (hash, model_version, sandbox_version)
 		DO UPDATE SET attack_id = EXCLUDED.attack_id, report_json = EXCLUDED.report_json`,
-		key, entry.ModelVersion, entry.SandboxVersion, entry.CanonicalSessionID, data)
+		key, entry.ModelVersion, entry.SandboxVersion, databaseText(entry.CanonicalSessionID), data)
 	return err
 }
 
@@ -77,7 +79,7 @@ func (s *PostgresDedupStore) LinkSession(ctx context.Context, hash [sha256.Size]
 			COALESCE(NULLIF(report_json->'linked_sessions', 'null'::jsonb), '[]'::jsonb) || to_jsonb($4::text))
 		WHERE hash = $1 AND model_version = $2 AND sandbox_version = $3
 		  AND NOT COALESCE(report_json->'linked_sessions' ? $4::text, false)`,
-		hex.EncodeToString(hash[:]), v.ModelVersion, v.SandboxVersion, sessionID)
+		hex.EncodeToString(hash[:]), v.ModelVersion, v.SandboxVersion, databaseText(sessionID))
 	return err
 }
 
@@ -90,7 +92,7 @@ func (s *PostgresDedupStore) LookupPayload(ctx context.Context, sha256Hex, sandb
 func (s *PostgresDedupStore) StorePayload(ctx context.Context, entry CachedPayloadAnalysis) error {
 	entry.SHA256 = payloadKey(entry.SHA256)
 	entry.SandboxVersion = normalizeVersion(entry.SandboxVersion)
-	data, err := json.Marshal(entry)
+	data, err := storage.MarshalJSONB(entry)
 	if err != nil {
 		return err
 	}
@@ -111,7 +113,7 @@ func (s *PostgresDedupStore) LinkPayloadSession(ctx context.Context, sha256Hex, 
 			COALESCE(NULLIF(report_json->'seen_in_sessions', 'null'::jsonb), '[]'::jsonb) || to_jsonb($3::text))
 		WHERE sha256 = $1 AND sandbox_version = $2
 		  AND NOT COALESCE(report_json->'seen_in_sessions' ? $3::text, false)`,
-		payloadKey(sha256Hex), normalizeVersion(sandboxVersion), sessionID)
+		payloadKey(sha256Hex), normalizeVersion(sandboxVersion), databaseText(sessionID))
 	return err
 }
 
@@ -183,7 +185,8 @@ func (q *PostgresJobQueue) Enqueue(ctx context.Context, job AnalysisJob) error {
 	if job.JobID == "" {
 		return errors.New("job ID must not be empty")
 	}
-	data, err := json.Marshal(job)
+	job.JobID = databaseText(job.JobID)
+	data, err := storage.MarshalJSONB(job)
 	if err != nil {
 		return err
 	}
@@ -276,6 +279,7 @@ func (q *PostgresJobQueue) TryDequeue(ctx context.Context) (AnalysisJob, bool, e
 
 // ExtendLease refreshes the lease expiration for an actively processing job owned by this queue instance.
 func (q *PostgresJobQueue) ExtendLease(ctx context.Context, jobID string) error {
+	jobID = databaseText(jobID)
 	q.mu.Lock()
 	token := q.leases[jobID]
 	q.mu.Unlock()
@@ -317,6 +321,7 @@ func (q *PostgresJobQueue) Requeue(ctx context.Context, jobID string) error {
 }
 
 func (q *PostgresJobQueue) updateProcessingStatus(ctx context.Context, jobID, status string, refundAttempt bool) error {
+	jobID = databaseText(jobID)
 	q.mu.Lock()
 	token := q.leases[jobID]
 	delete(q.leases, jobID)

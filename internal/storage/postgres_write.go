@@ -3,7 +3,6 @@ package storage
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 )
@@ -109,7 +108,7 @@ func writeAnalysis(ctx context.Context, tx *sql.Tx, id string, a *AttackAnalysis
 		_, err := tx.ExecContext(ctx, "DELETE FROM attack_analyses WHERE attack_id = $1", id)
 		return err
 	}
-	iocs, err := json.Marshal(append([]IOC{}, a.IOCs...))
+	iocs, err := MarshalJSONB(append([]IOC{}, a.IOCs...))
 	if err != nil {
 		return err
 	}
