@@ -490,6 +490,17 @@ func boundedAIInput(req AIAnalysisRequest, limit, decompiledLimit int) ([]byte, 
 		if err != nil || len(data) <= limit {
 			return data, err
 		}
+		shortenedExcerpt := false
+		for i := range req.Payloads {
+			p := &req.Payloads[i]
+			if p.DecompiledCode != "" {
+				p.DecompiledCode = trimUTF8(p.DecompiledCode, len(p.DecompiledCode)/2)
+				shortenedExcerpt = true
+			}
+		}
+		if shortenedExcerpt {
+			continue
+		}
 		switch {
 		case len(req.Timeline.Commands) > 0 || len(req.Payloads) > 1:
 			req.Timeline.Commands = req.Timeline.Commands[:len(req.Timeline.Commands)/2]
@@ -501,10 +512,8 @@ func boundedAIInput(req AIAnalysisRequest, limit, decompiledLimit int) ([]byte, 
 			req.Timeline.URLs = nil
 		case len(req.IOCs.IPs)+len(req.IOCs.Domains)+len(req.IOCs.URLs)+len(req.IOCs.Wallets)+len(req.IOCs.Persistence)+len(req.IOCs.Hashes) > 0:
 			req.IOCs = IOCSet{}
-		case len(req.Payloads) > 0 && (len(req.Payloads[0].DecompiledCode) > 0 || len(req.Payloads[0].RuleMatches) > 0):
-			p := &req.Payloads[0]
-			p.RuleMatches = nil
-			p.DecompiledCode = trimUTF8(p.DecompiledCode, len(p.DecompiledCode)/2)
+		case len(req.Payloads) > 0 && len(req.Payloads[0].RuleMatches) > 0:
+			req.Payloads[0].RuleMatches = nil
 		default:
 			return json.Marshal(AIAnalysisRequest{Timeline: ReplayTimeline{
 				SessionID: trimUTF8(req.Timeline.SessionID, 128),

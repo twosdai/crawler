@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -56,6 +57,40 @@ func TestOpenAICompatibleProviderPromptLimits(t *testing.T) {
 	result, err := p.AnalyzeAttack(context.Background(), req)
 	if err != nil || result.Provider != "openai-compatible" || req.Payloads[0].DecompiledCode != code {
 		t.Fatalf("remote analysis or input preservation failed: %v", err)
+	}
+}
+
+func TestBoundedAIInputTrimsExcerptsBeforeCommandsAndRules(t *testing.T) {
+	const limit = 2048
+	code := strings.Repeat("界", limit)
+	req := AIAnalysisRequest{
+		Timeline: ReplayTimeline{Commands: []string{"id"}},
+		Payloads: []StaticAnalysisResult{
+			{DecompiledCode: code, RuleMatches: []string{"first_rule"}},
+			{DecompiledCode: code, RuleMatches: []string{"second_rule"}},
+		},
+	}
+	data, err := boundedAIInput(req, limit, maxDecompiledBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(data) > limit {
+		t.Fatalf("prompt = %d bytes, want at most %d", len(data), limit)
+	}
+	var input AIAnalysisRequest
+	if err := json.Unmarshal(data, &input); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(input.Timeline.Commands, req.Timeline.Commands) || len(input.Payloads) != len(req.Payloads) {
+		t.Fatal("expected the command and both payloads to survive trimming")
+	}
+	for i, p := range input.Payloads {
+		if !slices.Equal(p.RuleMatches, req.Payloads[i].RuleMatches) {
+			t.Errorf("payload %d lost rule matches: %v", i, p.RuleMatches)
+		}
+		if p.DecompiledCode == "" || len(p.DecompiledCode) >= maxDecompiledBytes || !strings.HasPrefix(code, p.DecompiledCode) {
+			t.Errorf("payload %d did not retain a shortened excerpt", i)
+		}
 	}
 }
 
