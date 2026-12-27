@@ -46,8 +46,10 @@ func readFunctions(path string) []storage.Function {
 }
 
 var (
-	cComment     = regexp.MustCompile(`(?s)/\*.*?\*/|//[^\n]*`)
-	cLiteral     = regexp.MustCompile(`"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'`)
+	cComment = regexp.MustCompile(`(?s)/\*.*?\*/|//[^\n]*`)
+	cLiteral = regexp.MustCompile(`"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'`)
+	// One pattern, so whichever of a comment or literal starts first wins.
+	cNonCode     = regexp.MustCompile(`(?s:/\*.*?\*/)|//[^\n]*|` + cLiteral.String())
 	cCall        = regexp.MustCompile(`([A-Za-z_~][A-Za-z0-9_.:~@]*)\s*\(`)
 	cAutoAddress = regexp.MustCompile(`^(?:thunk_)?FUN_([0-9a-fA-F]+)$`)
 	cKeywords    = []string{"if", "for", "while", "switch", "return", "sizeof", "do", "else", "case"}
@@ -95,7 +97,7 @@ func ParseDecompiledC(text string) []storage.Function {
 }
 
 func calledNames(body string) []string {
-	body = cLiteral.ReplaceAllString(cComment.ReplaceAllString(body, ""), `""`)
+	body = cNonCode.ReplaceAllString(body, " ")
 	var names []string
 	for _, match := range cCall.FindAllStringSubmatch(body, -1) {
 		if !slices.Contains(cKeywords, match[1]) {

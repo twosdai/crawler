@@ -35,6 +35,14 @@ func TestParseDecompiledC(t *testing.T) {
 	}
 }
 
+func TestCalledNamesIgnoresCommentMarkersInLiterals(t *testing.T) {
+	body := `fetch("http://x.test/a"); run('/'); log("/*"); after(); // don't(1)
+/* "quoted(" */ last();`
+	if got, want := calledNames(body), []string{"after", "fetch", "last", "log", "run"}; !slices.Equal(got, want) {
+		t.Fatalf("calls = %v, want %v", got, want)
+	}
+}
+
 func TestReadFunctions(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "functions.jsonl")
