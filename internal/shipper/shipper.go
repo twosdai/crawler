@@ -27,6 +27,9 @@ const (
 	aes256KeySize                 = 32
 )
 
+// DefaultSettleAge is the minimum file stability and modification age used by the CLI.
+const DefaultSettleAge = 15 * time.Second
+
 // Config controls how the artifact shipper scans, encrypts, and uploads payloads.
 type Config struct {
 	SpoolDir          string
@@ -36,6 +39,7 @@ type Config struct {
 	DeleteAfterUpload bool
 	MaxFileSizeBytes  int64
 	PollInterval      time.Duration
+	SettleAge         time.Duration // Zero disables stability checks.
 	Region            string
 	Metrics           *observability.Registry
 }
@@ -53,6 +57,9 @@ func (c Config) Validate() error {
 	}
 	if c.PollInterval < 0 {
 		return errors.New("poll interval must not be negative")
+	}
+	if c.SettleAge < 0 {
+		return errors.New("settle age must not be negative")
 	}
 	return nil
 }
@@ -161,11 +168,19 @@ type ArtifactRecord struct {
 
 // Shipper watches a honeypot download spool directory and ships hashed, encrypted payloads.
 type Shipper struct {
-	cfg    Config
-	store  ObjectStore
-	logger *slog.Logger
-	now    func() time.Time
+	cfg      Config
+	store    ObjectStore
+	logger   *slog.Logger
+	now      func() time.Time
+	observed map[string]fileObservation
 }
+
+type fileObservation struct {
+	info  os.FileInfo
+	since time.Time
+}
+
+var errArtifactChanged = errors.New("artifact changed during scan")
 
 // New creates a validated Shipper instance.
 func New(cfg Config, store ObjectStore, logger *slog.Logger) (*Shipper, error) {
@@ -234,8 +249,13 @@ func (s *Shipper) ScanOnce(ctx context.Context) ([]ArtifactRecord, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read spool dir %q: %w", s.cfg.SpoolDir, err)
 	}
+	now := s.now()
 	if s.cfg.Metrics != nil {
-		s.cfg.Metrics.RecordSensorHeartbeat(s.cfg.SensorID, s.cfg.Region, s.now())
+		s.cfg.Metrics.RecordSensorHeartbeat(s.cfg.SensorID, s.cfg.Region, now)
+	}
+	previous := s.observed
+	if s.cfg.SettleAge > 0 {
+		s.observed = make(map[string]fileObservation)
 	}
 
 	sort.Slice(entries, func(i, j int) bool {
@@ -268,7 +288,22 @@ func (s *Shipper) ScanOnce(ctx context.Context) ([]ArtifactRecord, error) {
 		}
 
 		fullPath := filepath.Join(s.cfg.SpoolDir, name)
-		rec, err := s.shipFile(ctx, fullPath, name)
+		if s.cfg.SettleAge > 0 {
+			last, seen := previous[fullPath]
+			if !seen || !sameFileVersion(info, last.info) {
+				s.observed[fullPath] = fileObservation{info: info, since: now}
+				continue
+			}
+			s.observed[fullPath] = last
+			if now.Sub(last.since) < s.cfg.SettleAge || now.Sub(info.ModTime()) < s.cfg.SettleAge {
+				continue
+			}
+		}
+		rec, err := s.shipFile(ctx, fullPath, name, info)
+		if errors.Is(err, errArtifactChanged) {
+			delete(s.observed, fullPath)
+			continue
+		}
 		if s.cfg.Metrics != nil {
 			status := "ok"
 			if err != nil {
@@ -284,10 +319,26 @@ func (s *Shipper) ScanOnce(ctx context.Context) ([]ArtifactRecord, error) {
 	return records, nil
 }
 
-func (s *Shipper) shipFile(ctx context.Context, fullPath, name string) (ArtifactRecord, error) {
+func sameFileVersion(a, b os.FileInfo) bool {
+	return os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
+}
+
+func (s *Shipper) shipFile(ctx context.Context, fullPath, name string, observed os.FileInfo) (ArtifactRecord, error) {
 	raw, err := os.ReadFile(fullPath)
 	if err != nil {
+		if s.cfg.SettleAge > 0 && errors.Is(err, os.ErrNotExist) {
+			return ArtifactRecord{}, errArtifactChanged
+		}
 		return ArtifactRecord{}, fmt.Errorf("read artifact %q: %w", fullPath, err)
+	}
+	if s.cfg.SettleAge > 0 {
+		current, err := os.Lstat(fullPath)
+		if errors.Is(err, os.ErrNotExist) || (err == nil && (!sameFileVersion(observed, current) || int64(len(raw)) != current.Size())) {
+			return ArtifactRecord{}, errArtifactChanged
+		}
+		if err != nil {
+			return ArtifactRecord{}, fmt.Errorf("restat artifact %q: %w", fullPath, err)
+		}
 	}
 	digest := PayloadDigest(raw)
 	shaHex := hex.EncodeToString(digest[:])
@@ -326,7 +377,7 @@ func (s *Shipper) shipFile(ctx context.Context, fullPath, name string) (Artifact
 	}
 
 	deleted := false
-	if s.cfg.DeleteAfterUpload {
+	if s.cfg.DeleteAfterUpload && (s.cfg.SettleAge == 0 || fileStillMatches(fullPath, observed)) {
 		if err := os.Remove(fullPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return ArtifactRecord{}, fmt.Errorf("remove shipped artifact %q: %w", fullPath, err)
 		}
@@ -355,6 +406,11 @@ func (s *Shipper) shipFile(ctx context.Context, fullPath, name string) (Artifact
 		"deleted", deleted,
 	)
 	return rec, nil
+}
+
+func fileStillMatches(fullPath string, observed os.FileInfo) bool {
+	current, err := os.Lstat(fullPath)
+	return err == nil && sameFileVersion(observed, current)
 }
 
 // Run continuously scans the spool directory until ctx is cancelled.

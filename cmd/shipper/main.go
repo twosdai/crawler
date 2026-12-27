@@ -25,8 +25,9 @@ func main() {
 		prefix      = flag.String("prefix", "crawler", "object key prefix")
 		keyFile     = flag.String("key-file", "", "optional path to file containing 64-char hex AES-256-GCM key (or set CRAWLER_SHIPPER_KEY_HEX)")
 		deleteOK    = flag.Bool("delete", false, "delete local spool files after confirmed upload")
-		once        = flag.Bool("once", true, "scan once and exit instead of polling")
+		once        = flag.Bool("once", true, "ship one batch and exit instead of polling")
 		interval    = flag.Duration("interval", 5*time.Second, "poll interval when -once=false")
+		settleAge   = flag.Duration("settle-age", shipper.DefaultSettleAge, "minimum stable time and modification age before shipping (0 disables)")
 		region      = flag.String("region", "", "region label for sensor heartbeat metrics")
 		metricsAddr = flag.String("metrics-addr", "", "optional HTTP address for /metrics and /healthz")
 	)
@@ -53,6 +54,7 @@ func main() {
 		EncryptionKey:     key,
 		DeleteAfterUpload: *deleteOK,
 		PollInterval:      *interval,
+		SettleAge:         *settleAge,
 		Region:            *region,
 		Metrics:           reg,
 	}, store, logger)
@@ -71,7 +73,7 @@ func main() {
 	defer closeMetrics()
 
 	if *once {
-		records, err := s.ScanOnce(ctx)
+		records, err := scanBatch(ctx, s, *settleAge)
 		if err != nil {
 			logger.Error("shipper scan failed", "error", err)
 			os.Exit(1)
@@ -84,6 +86,21 @@ func main() {
 	if err := s.Run(ctx); err != nil && ctx.Err() == nil {
 		logger.Error("shipper stopped with error", "error", err)
 		os.Exit(1)
+	}
+}
+
+func scanBatch(ctx context.Context, s *shipper.Shipper, settleAge time.Duration) ([]shipper.ArtifactRecord, error) {
+	records, err := s.ScanOnce(ctx)
+	if err != nil || settleAge == 0 {
+		return records, err
+	}
+	timer := time.NewTimer(settleAge)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-timer.C:
+		return s.ScanOnce(ctx)
 	}
 }
 
