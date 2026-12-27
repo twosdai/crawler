@@ -35,15 +35,15 @@ func ToAttackReport(report PipelineReport, job AnalysisJob, region string) (stor
 		region = job.Region
 	}
 	result := storage.AttackReport{Attack: storage.Attack{
-		ID: id, StartedAt: tl.StartTime, Sensor: sensor, Region: region,
-		Protocol: tl.Protocol, DestinationPort: tl.DstPort, SourceIP: ip.Unmap().String(),
+		ID: databaseText(id), StartedAt: tl.StartTime, Sensor: databaseText(sensor), Region: databaseText(region),
+		Protocol: databaseText(tl.Protocol), DestinationPort: tl.DstPort, SourceIP: ip.Unmap().String(),
 	}}
 	if !tl.EndTime.IsZero() {
 		result.Attack.EndedAt = &tl.EndTime
 	}
 	for _, event := range tl.Events {
 		e := storage.TimelineEvent{
-			OccurredAt: event.Timestamp, Sequence: int64(event.Sequence), Kind: event.Kind,
+			OccurredAt: event.Timestamp, Sequence: int64(event.Sequence), Kind: databaseText(event.Kind),
 		}
 		if event.Kind == "tty_output" {
 			e.TerminalOutput = databaseText(event.Detail)
@@ -53,7 +53,7 @@ func ToAttackReport(report PipelineReport, job AnalysisJob, region string) (stor
 		result.Timeline = append(result.Timeline, e)
 	}
 	if ai := report.AIAnalysis; ai != nil {
-		a := &storage.AttackAnalysis{AttackID: id, Narrative: databaseText(ai.Narrative)}
+		a := &storage.AttackAnalysis{AttackID: result.Attack.ID, Narrative: databaseText(ai.Narrative)}
 		for _, technique := range ai.MITREAttack {
 			a.MITRETechniques = append(a.MITRETechniques, databaseText(technique.TechniqueID))
 		}
@@ -87,9 +87,13 @@ func ToAttackReport(report PipelineReport, job AnalysisJob, region string) (stor
 	seen := make(map[string]struct{}, len(report.Payloads)+len(job.PayloadSHAs))
 	for _, payload := range report.Payloads {
 		seen[payload.SHA256] = struct{}{}
+		ruleMatches := make([]string, len(payload.RuleMatches))
+		for i, match := range payload.RuleMatches {
+			ruleMatches[i] = databaseText(match)
+		}
 		result.Payloads = append(result.Payloads, storage.PayloadDetail{
 			Payload:           storage.Payload{SHA256: payload.SHA256, SizeBytes: payload.SizeBytes, FileType: string(payload.Format)},
-			DecompiledSummary: databaseText(payload.DecompiledCode), YARAHits: payload.RuleMatches,
+			DecompiledSummary: databaseText(payload.DecompiledCode), YARAHits: ruleMatches,
 		})
 	}
 	for _, hash := range job.PayloadSHAs {

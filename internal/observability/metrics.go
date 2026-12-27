@@ -16,6 +16,7 @@ import (
 type Registry struct {
 	mu           sync.RWMutex
 	healthChecks uint64
+	scanErrors   uint64
 	queueDepth   int64
 	counters     map[counterKey]uint64
 	histograms   map[histogramKey]histogram
@@ -55,6 +56,7 @@ const (
 	heartbeat      = "crawler_sensor_last_heartbeat_timestamp_seconds"
 	queueDepth     = "crawler_analysis_queue_depth"
 	healthChecks   = "crawler_health_checks_total"
+	scanErrors     = "crawler_sessionizer_scan_errors_total"
 )
 
 func NewRegistry() *Registry {
@@ -65,6 +67,12 @@ func (r *Registry) RecordHealthCheck() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.healthChecks++
+}
+
+func (r *Registry) RecordSessionizerScanError() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.scanErrors++
 }
 
 func (r *Registry) RecordIngestion(sensor, protocol string, count uint64) {
@@ -169,6 +177,7 @@ var metrics = []metric{
 	{llmDuration, "histogram", "LLM request duration in seconds.", nil},
 	{llmTokens, "counter", "LLM tokens used.", []string{"provider", "direction"}},
 	{heartbeat, "gauge", "Timestamp of the last sensor heartbeat in Unix seconds.", []string{"sensor", "region"}},
+	{scanErrors, "counter", "Failed Cowrie input scans, including job enqueue failures.", nil},
 	{healthChecks, "counter", "Number of API health checks.", nil},
 }
 
@@ -204,6 +213,8 @@ func (r *Registry) exposition() string {
 		switch {
 		case m.name == healthChecks:
 			fmt.Fprintf(&out, "%s %d\n", m.name, r.healthChecks)
+		case m.name == scanErrors:
+			fmt.Fprintf(&out, "%s %d\n", m.name, r.scanErrors)
 		case m.name == queueDepth:
 			fmt.Fprintf(&out, "%s %d\n", m.name, r.queueDepth)
 		case m.name == heartbeat:

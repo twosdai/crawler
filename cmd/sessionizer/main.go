@@ -169,7 +169,12 @@ func (s *spoolReader) Close() error {
 	return err
 }
 
-func (s *spoolReader) scan(ctx context.Context) error {
+func (s *spoolReader) scan(ctx context.Context) (scanErr error) {
+	defer func() {
+		if scanErr != nil && ctx.Err() == nil {
+			s.metrics.RecordSessionizerScanError()
+		}
+	}()
 	if s.opts.cowrie != "" {
 		if !s.opts.once {
 			return s.follow(ctx)

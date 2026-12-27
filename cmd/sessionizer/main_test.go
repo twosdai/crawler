@@ -110,6 +110,35 @@ func TestScanDirectCowrie(t *testing.T) {
 	}
 }
 
+func TestScanErrorMetric(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sessions.jsonl")
+	reader, _ := newTestReader(t, options{cowrie: path, once: true})
+	checkCount := func(want string) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		reader.metrics.ServeHTTP(rec, httptest.NewRequest("GET", "/metrics", nil))
+		if !strings.Contains(rec.Body.String(), "\ncrawler_sessionizer_scan_errors_total "+want+"\n") {
+			t.Fatalf("missing scan error count %s", want)
+		}
+	}
+	checkCount("0")
+	if err := reader.scan(context.Background()); err == nil {
+		t.Fatal("missing input did not fail the scan")
+	}
+	checkCount("1")
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	_ = reader.scan(canceled)
+	checkCount("1")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := reader.scan(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	checkCount("1")
+}
+
 func TestScanSpoolInModificationOrder(t *testing.T) {
 	dir := t.TempDir()
 	reader, q := newTestReader(t, options{spoolDir: dir})

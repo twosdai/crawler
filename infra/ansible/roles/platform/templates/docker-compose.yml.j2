@@ -31,6 +31,7 @@ services:
       - --web.listen-address={{ wg_ip }}:9090
     volumes:
       - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./crawler-alerts.yml:/etc/prometheus/crawler-alerts.yml:ro
       - metrics:/prometheus
   loki:
     image: grafana/loki:3.5.12

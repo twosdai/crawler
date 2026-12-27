@@ -1,0 +1,15 @@
+groups:
+  - name: crawler-intake
+    rules:
+      - alert: CrawlerSessionizerScanErrors
+        expr: increase(crawler_sessionizer_scan_errors_total{job="crawler-sessionizer"}[5m]) > 0
+        for: 5m
+        annotations:
+          summary: Cowrie input scans have repeatedly failed
+          description: Check the crawler-sessionizer logs for scan or job enqueue errors.
+      - alert: CrawlerSessionizerDown
+        expr: up{job="crawler-sessionizer"} == 0
+        for: 5m
+        annotations:
+          summary: Prometheus cannot scrape crawler-sessionizer
+          description: Check the crawler-sessionizer service and its WireGuard metrics endpoint.

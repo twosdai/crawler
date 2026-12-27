@@ -3,6 +3,7 @@ package pipeline
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +16,30 @@ import (
 	"github.com/twosdai/crawler/internal/api"
 	"github.com/twosdai/crawler/internal/storage"
 )
+
+func TestCowrieJobJSONB(t *testing.T) {
+	events, err := ParseCowrieJSONL(strings.NewReader(
+		`{"eventid":"cowrie.command.input","session":"s","input":"echo\u0000x"}` + "\n" +
+			`{"eventid":"cowrie.login.success","session":"s","username":"a\u0000b","password":"p\u0000w","message":"log\u0000text"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := storage.MarshalJSONB(AnalysisJob{JobID: "job", Events: events})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), `\u0000`) {
+		t.Fatal("queued JSONB payload contains a NUL escape")
+	}
+	var job AnalysisJob
+	if err := json.Unmarshal(data, &job); err != nil {
+		t.Fatal(err)
+	}
+	if len(job.Events) != 2 || job.Events[0].Input != "echo�x" ||
+		job.Events[1].Username != "a�b" || job.Events[1].Password != "p�w" || job.Events[1].Message != "log�text" {
+		t.Fatalf("queued events were not sanitized: %+v", job.Events)
+	}
+}
 
 func TestPostgresPipeline(t *testing.T) {
 	dsn := os.Getenv("CRAWLER_TEST_DATABASE_URL")
@@ -41,6 +66,17 @@ func TestPostgresPipeline(t *testing.T) {
 	defer stop()
 	if _, err := workerQueue.Dequeue(emptyCtx); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("empty queue: %v", err)
+	}
+	nulJobID := "job-nul\x00test"
+	if err := workerQueue.Enqueue(ctx, AnalysisJob{JobID: nulJobID, Events: []CowrieEvent{{Input: "echo\x00x"}}}); err != nil {
+		t.Fatalf("enqueue job with NUL bytes: %v", err)
+	}
+	nulJob, err := workerQueue.Dequeue(ctx)
+	if err != nil || nulJob.JobID != "job-nul�test" || len(nulJob.Events) != 1 || nulJob.Events[0].Input != "echo�x" {
+		t.Fatalf("dequeue sanitized job: %+v, %v", nulJob, err)
+	}
+	if err := workerQueue.Finish(ctx, nulJobID, nil); err != nil {
+		t.Fatalf("finish sanitized job: %v", err)
 	}
 	dedup := NewPostgresDedupStore(workerDB)
 	defaultVersion := AnalysisVersion{ModelVersion: "mock-deterministic-v1", SandboxVersion: "static-only"}
