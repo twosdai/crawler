@@ -22,10 +22,16 @@ var sha = strings.Repeat("a", 64)
 type fakeStore struct {
 	functions []storage.Function
 	summary   string
+	payloads  int
 }
 
-func (fakeStore) ListPayloads(context.Context, int) ([]storage.PayloadSummary, error) {
-	return []storage.PayloadSummary{{Payload: storage.Payload{SHA256: sha, FileType: "elf"}, FunctionCount: 2}}, nil
+func (f fakeStore) ListPayloads(_ context.Context, limit, offset int) ([]storage.PayloadSummary, error) {
+	all := make([]storage.PayloadSummary, max(f.payloads, 1))
+	for i := range all {
+		all[i] = storage.PayloadSummary{Payload: storage.Payload{SHA256: sha, FileType: "elf"}, FunctionCount: 2}
+	}
+	all = all[min(offset, len(all)):]
+	return all[:min(limit, len(all))], nil
 }
 
 func (f fakeStore) GetPayload(_ context.Context, digest string) (*storage.PayloadDetail, error) {
@@ -162,6 +168,21 @@ func TestCrossOriginPostRefused(t *testing.T) {
 	for _, header := range [][2]string{{"Origin", "http://evil.test"}, {"Sec-Fetch-Site", "cross-site"}} {
 		if rec := h.do("POST", "/login", form, header[0], header[1]); rec.Code != http.StatusForbidden {
 			t.Errorf("%v = %d", header, rec.Code)
+		}
+	}
+}
+
+func TestPayloadListPagination(t *testing.T) {
+	h := newHarness(t, fakeStore{payloads: payloadsPerPage + 1}, nil)
+	h.signIn(t)
+	for _, c := range []struct {
+		path       string
+		rows       int
+		prev, next bool
+	}{{"/", payloadsPerPage, false, true}, {"/?page=2", 1, true, false}, {"/?page=-4", payloadsPerPage, false, true}, {"/?page=9", 0, true, false}} {
+		body := h.do("GET", c.path, nil).Body.String()
+		if strings.Count(body, `<a href="/payload/`) != c.rows || strings.Contains(body, "Prev") != c.prev || strings.Contains(body, "Next") != c.next {
+			t.Errorf("%s: unexpected page", c.path)
 		}
 	}
 }

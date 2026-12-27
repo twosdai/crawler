@@ -7,10 +7,12 @@ import (
 	"errors"
 	"html/template"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -25,11 +27,13 @@ var pages = template.Must(template.New("").Funcs(template.FuncMap{
 	"functionURL": functionURL,
 }).ParseFS(templateFS, "templates/*.html"))
 
+const payloadsPerPage = 500
+
 var digestPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 // Store is the read-only data the browser needs. It has no access to raw samples.
 type Store interface {
-	ListPayloads(context.Context, int) ([]storage.PayloadSummary, error)
+	ListPayloads(ctx context.Context, limit, offset int) ([]storage.PayloadSummary, error)
 	GetPayload(context.Context, string) (*storage.PayloadDetail, error)
 	PayloadFunctions(context.Context, string) ([]storage.Function, error)
 }
@@ -64,6 +68,7 @@ type page struct {
 	Payload                        *storage.PayloadDetail
 	Functions                      []storage.Function
 	Total                          int
+	PrevPage, NextPage             int
 	Reconstructed                  bool
 	Selected                       *storage.Function
 	Code                           []segment
@@ -176,12 +181,22 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) list(w http.ResponseWriter, r *http.Request) {
-	payloads, err := s.Store.ListPayloads(r.Context(), 500)
+	number, err := strconv.Atoi(r.URL.Query().Get("page"))
+	if err != nil || number < 1 || number > math.MaxInt32 {
+		number = 1
+	}
+	// One extra row shows whether there is a next page.
+	payloads, err := s.Store.ListPayloads(r.Context(), payloadsPerPage+1, (number-1)*payloadsPerPage)
 	if err != nil {
 		s.fail(w, err)
 		return
 	}
-	s.render(w, http.StatusOK, "list.html", page{Title: "Captured payloads", LoggedIn: true, Payloads: payloads})
+	data := page{Title: "Captured payloads", LoggedIn: true, PrevPage: number - 1}
+	if len(payloads) > payloadsPerPage {
+		payloads, data.NextPage = payloads[:payloadsPerPage], number+1
+	}
+	data.Payloads = payloads
+	s.render(w, http.StatusOK, "list.html", data)
 }
 
 func (s *server) load(r *http.Request) (page, error) {

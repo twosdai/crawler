@@ -45,13 +45,18 @@ func TestPostgresBrowserStorage(t *testing.T) {
 	if err != nil || len(got) != 2 || got[0].Name != "main" || !slices.Equal(got[0].Callees, want[0].Callees) {
 		t.Fatalf("functions = %+v, %v", got, err)
 	}
-	payloads, err := store.ListPayloads(ctx, 1000)
+	payloads, err := store.ListPayloads(ctx, 1000, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	index := slices.IndexFunc(payloads, func(p PayloadSummary) bool { return p.SHA256 == sha })
 	if index < 0 || payloads[index].FunctionCount != 2 {
 		t.Fatalf("payload summary missing: %+v", payloads)
+	}
+
+	rest, err := store.ListPayloads(ctx, 1000, 1)
+	if err != nil || len(payloads) < 1000 && len(rest) != len(payloads)-1 {
+		t.Fatalf("offset page = %d of %d, %v", len(rest), len(payloads), err)
 	}
 
 	ledger := store.TokenLedger(scope)

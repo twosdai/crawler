@@ -7,6 +7,7 @@
 <td>{{if .FunctionCount}}{{.FunctionCount}}{{else if .Decompiled}}text only{{else}}—{{end}}</td>
 <td>{{range .YARAHits}}{{.}} {{end}}</td>
 <td>{{if not .LastSeen.IsZero}}{{.LastSeen.UTC.Format "2006-01-02 15:04"}}{{end}}</td>
-</tr>{{else}}<tr><td colspan="6">No payloads captured yet.</td></tr>{{end}}
+</tr>{{else}}<tr><td colspan="6">No payloads {{if .PrevPage}}on this page{{else}}captured yet{{end}}.</td></tr>{{end}}
 </table>
+<p>{{if .PrevPage}}<a href="/?page={{.PrevPage}}">← Prev</a> {{end}}{{if .NextPage}}<a href="/?page={{.NextPage}}">Next →</a>{{end}}</p>
 {{template "foot" .}}

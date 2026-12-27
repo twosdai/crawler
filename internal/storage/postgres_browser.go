@@ -60,7 +60,7 @@ func (s *PostgresStore) PayloadFunctions(ctx context.Context, sha string) ([]Fun
 }
 
 // ListPayloads returns captured payloads, decompiled ones first, newest first.
-func (s *PostgresStore) ListPayloads(ctx context.Context, limit int) ([]PayloadSummary, error) {
+func (s *PostgresStore) ListPayloads(ctx context.Context, limit, offset int) ([]PayloadSummary, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT p.sha256, p.size_bytes, p.file_type, to_json(p.yara_hits), p.decompiled_summary <> '',
 			(SELECT count(*) FROM payload_functions f WHERE f.payload_sha256 = p.sha256),
@@ -69,7 +69,7 @@ func (s *PostgresStore) ListPayloads(ctx context.Context, limit int) ([]PayloadS
 		FROM payloads p
 		ORDER BY (p.file_type IN ('elf', 'pe', 'macho', 'java_jar') AND p.decompiled_summary <> '') DESC,
 			last_seen DESC NULLS LAST, p.sha256
-		LIMIT $1`, limit)
+		LIMIT $1 OFFSET $2`, limit, offset)
 	if err != nil {
 		return nil, fmt.Errorf("list payloads: %w", err)
 	}
