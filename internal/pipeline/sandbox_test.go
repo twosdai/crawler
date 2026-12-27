@@ -60,7 +60,7 @@ func TestDockerSandboxRunnerIsolationAndFallback(t *testing.T) {
 	var calls [][]string
 	execFn := func(_ context.Context, name string, args ...string) ([]byte, error) {
 		calls = append(calls, append([]string{name}, args...))
-		if len(calls) == 1 {
+		if len(calls) == 2 {
 			return nil, errors.New("ghidra timeout")
 		}
 		return []byte("int main() { return 0; }\n"), nil
@@ -78,9 +78,12 @@ func TestDockerSandboxRunnerIsolationAndFallback(t *testing.T) {
 		t.Fatalf("Analyze: %v", err)
 	}
 	if len(calls) != 3 {
-		t.Fatalf("expected 3 sandbox calls (ghidra, rizin fallback, yara), got %d", len(calls))
+		t.Fatalf("expected 3 sandbox calls (yara, ghidra, rizin fallback), got %d", len(calls))
 	}
 	for i, c := range calls {
+		if tool := []string{"yara", "ghidra", "rizin"}[i]; !strings.Contains(strings.Join(c, " "), "crawler/sandbox-"+tool+":") {
+			t.Errorf("call %d should invoke %s: %v", i, tool, c)
+		}
 		joined := strings.Join(c, " ")
 		for _, required := range []string{"--network=none", "--pull=never", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges"} {
 			if !strings.Contains(joined, required) {

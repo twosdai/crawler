@@ -7,12 +7,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/netip"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 )
 
 // MITRETechnique maps an observed behavior to the MITRE ATT&CK framework.
@@ -50,6 +53,7 @@ type AIAnalysisResult struct {
 	Model               string           `json:"model,omitempty"`
 	PromptTokens        int              `json:"prompt_tokens,omitempty"`
 	CompletionTokens    int              `json:"completion_tokens,omitempty"`
+	budgetFallback      bool
 }
 
 // Validate enforces the required JSON schema contract on AI analysis outputs.
@@ -227,18 +231,36 @@ func (m *MockAIProvider) AnalyzeAttack(ctx context.Context, req AIAnalysisReques
 
 // OpenAICompatibleConfig configures an HTTP OpenAI-compatible chat completions provider.
 type OpenAICompatibleConfig struct {
-	Endpoint string
-	APIKey   string
-	Model    string
-	Client   *http.Client
+	Endpoint           string
+	APIKey             string
+	Model              string
+	Client             *http.Client
+	MaxPromptBytes     int
+	MaxDecompiledBytes int
+	DailyTokenBudget   int64
 }
+
+const (
+	maxPromptBytes                  = 16 << 10
+	maxDecompiledBytes              = 4 << 10
+	maxCompletionTokens             = 1024
+	defaultAIDailyTokenBudget int64 = 100_000
+	aiInstructions                  = "You are a malware and honeypot analyst. Respond with a single JSON object matching keys: narrative, intent, sophistication_score (1-10), mitre_attack ([{tactic,technique_id,technique_name,evidence}]), payload_behavior, iocs, suggested_rules."
+)
 
 // OpenAICompatibleProvider calls an OpenAI-compatible JSON chat completions API.
 type OpenAICompatibleProvider struct {
-	endpoint string
-	apiKey   string
-	model    string
-	client   *http.Client
+	endpoint        string
+	apiKey          string
+	model           string
+	client          *http.Client
+	tokenBudget     int64
+	promptLimit     int
+	decompiledLimit int
+	budgetMu        sync.Mutex
+	budgetDay       time.Time
+	budgetUsed      int64
+	fallback        MockAIProvider
 }
 
 // NewOpenAICompatibleProvider creates a validated OpenAICompatibleProvider.
@@ -265,6 +287,21 @@ func NewOpenAICompatibleProvider(cfg OpenAICompatibleConfig) (*OpenAICompatibleP
 	if strings.TrimSpace(cfg.Model) == "" {
 		return nil, errors.New("llm model must not be blank")
 	}
+	if cfg.DailyTokenBudget < 0 {
+		return nil, errors.New("llm daily token budget must not be negative")
+	}
+	if cfg.DailyTokenBudget == 0 {
+		cfg.DailyTokenBudget = defaultAIDailyTokenBudget
+	}
+	if cfg.MaxPromptBytes == 0 {
+		cfg.MaxPromptBytes = maxPromptBytes
+	}
+	if cfg.MaxPromptBytes < 2048 || cfg.MaxDecompiledBytes < 0 {
+		return nil, errors.New("llm prompt limit must be at least 2048 bytes and decompiled excerpt limit must not be negative")
+	}
+	if cfg.MaxDecompiledBytes == 0 {
+		cfg.MaxDecompiledBytes = maxDecompiledBytes
+	}
 	var client http.Client
 	if cfg.Client != nil {
 		client = *cfg.Client
@@ -275,10 +312,13 @@ func NewOpenAICompatibleProvider(cfg OpenAICompatibleConfig) (*OpenAICompatibleP
 		return errors.New("redirects are not allowed for llm provider requests")
 	}
 	return &OpenAICompatibleProvider{
-		endpoint: strings.TrimRight(cfg.Endpoint, "/"),
-		apiKey:   cfg.APIKey,
-		model:    cfg.Model,
-		client:   &client,
+		endpoint:        strings.TrimRight(cfg.Endpoint, "/"),
+		apiKey:          cfg.APIKey,
+		model:           cfg.Model,
+		client:          &client,
+		tokenBudget:     cfg.DailyTokenBudget,
+		promptLimit:     cfg.MaxPromptBytes,
+		decompiledLimit: cfg.MaxDecompiledBytes,
 	}, nil
 }
 
@@ -302,20 +342,21 @@ func (p *OpenAICompatibleProvider) ModelVersion() string {
 
 // AnalyzeAttack sends the structured timeline, payloads, and IOCs to the LLM and validates its JSON response.
 func (p *OpenAICompatibleProvider) AnalyzeAttack(ctx context.Context, req AIAnalysisRequest) (AIAnalysisResult, error) {
-	reqPayload, err := json.Marshal(sanitizeAIRequestForExternal(req))
+	reqPayload, err := boundedAIInput(req, p.promptLimit-len(aiInstructions), p.decompiledLimit)
 	if err != nil {
 		return AIAnalysisResult{}, fmt.Errorf("marshal ai request: %w", err)
 	}
 
 	body := map[string]any{
-		"model": p.model,
+		"model":      p.model,
+		"max_tokens": maxCompletionTokens,
 		"response_format": map[string]string{
 			"type": "json_object",
 		},
 		"messages": []map[string]string{
 			{
 				"role":    "system",
-				"content": "You are a malware and honeypot analyst. Respond with a single JSON object matching keys: narrative, intent, sophistication_score (1-10), mitre_attack ([{tactic,technique_id,technique_name,evidence}]), payload_behavior, iocs, suggested_rules.",
+				"content": aiInstructions,
 			},
 			{
 				"role":    "user",
@@ -335,6 +376,13 @@ func (p *OpenAICompatibleProvider) AnalyzeAttack(ctx context.Context, req AIAnal
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Authorization", "Bearer "+p.apiKey)
 
+	reserved := int64(len(aiInstructions) + len(reqPayload) + 128 + maxCompletionTokens)
+	day, ok := p.reserveTokens(time.Now(), reserved)
+	if !ok {
+		result, err := p.fallback.AnalyzeAttack(ctx, req)
+		result.budgetFallback = true
+		return result, err
+	}
 	resp, err := p.client.Do(httpReq)
 	if err != nil {
 		return AIAnalysisResult{}, fmt.Errorf("llm request failed: %w", err)
@@ -355,13 +403,18 @@ func (p *OpenAICompatibleProvider) AnalyzeAttack(ctx context.Context, req AIAnal
 				Content string `json:"content"`
 			} `json:"message"`
 		} `json:"choices"`
-		Usage struct {
+		Usage *struct {
 			PromptTokens     int `json:"prompt_tokens"`
 			CompletionTokens int `json:"completion_tokens"`
 		} `json:"usage"`
 	}
 	if err := json.Unmarshal(respBytes, &envelope); err != nil {
 		return AIAnalysisResult{}, fmt.Errorf("decode llm envelope: %w", err)
+	}
+	var prompt, completion int
+	if usage := envelope.Usage; usage != nil && usage.PromptTokens > 0 && usage.CompletionTokens >= 0 {
+		prompt, completion = usage.PromptTokens, usage.CompletionTokens
+		p.reconcileTokens(day, reserved, int64(prompt), int64(completion))
 	}
 	if len(envelope.Choices) == 0 {
 		return AIAnalysisResult{}, errors.New("llm response contained no choices")
@@ -373,12 +426,102 @@ func (p *OpenAICompatibleProvider) AnalyzeAttack(ctx context.Context, req AIAnal
 	}
 	result.Provider = "openai-compatible"
 	result.Model = p.model
-	result.PromptTokens = envelope.Usage.PromptTokens
-	result.CompletionTokens = envelope.Usage.CompletionTokens
+	result.PromptTokens = prompt
+	result.CompletionTokens = completion
 	if err := result.Validate(); err != nil {
 		return AIAnalysisResult{}, fmt.Errorf("invalid llm schema: %w", err)
 	}
 	return result, nil
+}
+
+func (p *OpenAICompatibleProvider) reserveTokens(now time.Time, tokens int64) (time.Time, bool) {
+	day := now.UTC().Truncate(24 * time.Hour)
+	p.budgetMu.Lock()
+	defer p.budgetMu.Unlock()
+	if day.After(p.budgetDay) {
+		p.budgetDay, p.budgetUsed = day, 0
+	}
+	if tokens > p.tokenBudget-p.budgetUsed {
+		return p.budgetDay, false
+	}
+	p.budgetUsed += tokens
+	return p.budgetDay, true
+}
+
+func (p *OpenAICompatibleProvider) reconcileTokens(day time.Time, reserved, prompt, completion int64) {
+	p.budgetMu.Lock()
+	defer p.budgetMu.Unlock()
+	if day.Equal(p.budgetDay) {
+		p.budgetUsed -= reserved
+		for _, tokens := range []int64{prompt, completion} {
+			p.budgetUsed += min(tokens, math.MaxInt64-p.budgetUsed)
+		}
+	}
+}
+
+func boundedAIInput(req AIAnalysisRequest, limit, decompiledLimit int) ([]byte, error) {
+	req = sanitizeAIRequestForExternal(req)
+	req.Payloads = append([]StaticAnalysisResult(nil), req.Payloads...)
+	for i := range req.Payloads {
+		req.Payloads[i].DecompiledCode = trimUTF8(req.Payloads[i].DecompiledCode, decompiledLimit)
+	}
+	data, err := json.Marshal(req)
+	if err != nil || len(data) <= limit {
+		return data, err
+	}
+
+	req.Timeline.Transcript = ""
+	req.Timeline.Events = nil
+	req.Timeline.Credentials = nil
+	req.Timeline.Commands = append([]string(nil), req.Timeline.Commands...)
+	for i := range req.Timeline.Commands {
+		req.Timeline.Commands[i] = trimUTF8(req.Timeline.Commands[i], 1024)
+	}
+	for i := range req.Payloads {
+		p := &req.Payloads[i]
+		*p = StaticAnalysisResult{
+			SHA256: trimUTF8(p.SHA256, 64), Format: p.Format, SizeBytes: p.SizeBytes,
+			DecompilerUsed: trimUTF8(p.DecompilerUsed, 64), DecompiledCode: p.DecompiledCode,
+			RuleMatches: p.RuleMatches,
+		}
+	}
+	for {
+		data, err = json.Marshal(req)
+		if err != nil || len(data) <= limit {
+			return data, err
+		}
+		switch {
+		case len(req.Timeline.Commands) > 0 || len(req.Payloads) > 1:
+			req.Timeline.Commands = req.Timeline.Commands[:len(req.Timeline.Commands)/2]
+			if len(req.Payloads) > 1 {
+				req.Payloads = req.Payloads[:len(req.Payloads)/2]
+			}
+		case len(req.Timeline.DroppedFiles) > 0 || len(req.Timeline.URLs) > 0:
+			req.Timeline.DroppedFiles = nil
+			req.Timeline.URLs = nil
+		case len(req.IOCs.IPs)+len(req.IOCs.Domains)+len(req.IOCs.URLs)+len(req.IOCs.Wallets)+len(req.IOCs.Persistence)+len(req.IOCs.Hashes) > 0:
+			req.IOCs = IOCSet{}
+		case len(req.Payloads) > 0 && (len(req.Payloads[0].DecompiledCode) > 0 || len(req.Payloads[0].RuleMatches) > 0):
+			p := &req.Payloads[0]
+			p.RuleMatches = nil
+			p.DecompiledCode = trimUTF8(p.DecompiledCode, len(p.DecompiledCode)/2)
+		default:
+			return json.Marshal(AIAnalysisRequest{Timeline: ReplayTimeline{
+				SessionID: trimUTF8(req.Timeline.SessionID, 128),
+				SensorID:  trimUTF8(req.Timeline.SensorID, 128),
+			}})
+		}
+	}
+}
+
+func trimUTF8(s string, limit int) string {
+	if len(s) <= limit {
+		return s
+	}
+	for limit > 0 && !utf8.RuneStart(s[limit]) {
+		limit--
+	}
+	return s[:limit]
 }
 
 // AIAnalyzerAdapter adapts AIProvider to the scaffold Analyzer interface.

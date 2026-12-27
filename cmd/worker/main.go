@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -37,6 +38,8 @@ type options struct {
 	s3                                          shipper.S3Options
 	jobLease                                    time.Duration
 	sandbox, once, mockAI                       bool
+	aiDailyTokenBudget                          string
+	aiMaxPromptBytes, aiMaxDecompiledBytes      int
 }
 
 func main() {
@@ -52,6 +55,10 @@ func main() {
 	flag.BoolVar(&opts.sandbox, "sandbox", false, "enable air-gapped Docker sandbox for binary decompilation")
 	flag.BoolVar(&opts.once, "once", true, "drain the current PostgreSQL queue and exit instead of polling")
 	flag.BoolVar(&opts.mockAI, "mock-ai", false, "use the mock AI provider even if a remote provider is configured")
+	flag.StringVar(&opts.aiDailyTokenBudget, "ai-daily-token-budget", os.Getenv("CRAWLER_AI_DAILY_TOKEN_BUDGET"),
+		"remote AI token budget per worker per UTC day (0 or unset uses the default)")
+	flag.IntVar(&opts.aiMaxPromptBytes, "ai-max-prompt-bytes", 0, "remote AI prompt byte limit (0 uses 16 KiB)")
+	flag.IntVar(&opts.aiMaxDecompiledBytes, "ai-max-decompiled-bytes", 0, "remote AI excerpt byte limit per payload (0 uses 4 KiB)")
 	opts.s3.BindFlags(flag.CommandLine)
 	flag.Parse()
 
@@ -76,10 +83,21 @@ func main() {
 func run(ctx context.Context, opts options, databaseURL string, logger *slog.Logger, output io.Writer) error {
 	var aiProvider pipeline.AIProvider = &pipeline.MockAIProvider{}
 	if endpoint := os.Getenv("CRAWLER_LLM_ENDPOINT"); !opts.mockAI && endpoint != "" {
+		var budget int64
+		if opts.aiDailyTokenBudget != "" {
+			var err error
+			budget, err = strconv.ParseInt(opts.aiDailyTokenBudget, 10, 64)
+			if err != nil {
+				return errors.New("AI daily token budget must be a non-negative integer")
+			}
+		}
 		p, err := pipeline.NewOpenAICompatibleProvider(pipeline.OpenAICompatibleConfig{
-			Endpoint: endpoint,
-			APIKey:   os.Getenv("CRAWLER_LLM_API_KEY"),
-			Model:    os.Getenv("CRAWLER_LLM_MODEL"),
+			Endpoint:           endpoint,
+			APIKey:             os.Getenv("CRAWLER_LLM_API_KEY"),
+			Model:              os.Getenv("CRAWLER_LLM_MODEL"),
+			DailyTokenBudget:   budget,
+			MaxPromptBytes:     opts.aiMaxPromptBytes,
+			MaxDecompiledBytes: opts.aiMaxDecompiledBytes,
 		})
 		if err != nil {
 			return fmt.Errorf("init LLM provider: %w", err)
