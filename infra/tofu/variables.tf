@@ -88,11 +88,11 @@ variable "sensors" {
     wg_ip       = string
   }))
   default = {
-    eu-fsn1 = { location = "fsn1", server_type = "cax21", arch = "arm64", wg_ip = "10.20.0.11" }
-    eu-hel1 = { location = "hel1", server_type = "cax21", arch = "arm64", wg_ip = "10.20.0.12" }
+    eu-fsn1 = { location = "fsn1", server_type = "cpx32", arch = "amd64", wg_ip = "10.20.0.11" }
+    eu-hel1 = { location = "hel1", server_type = "cpx32", arch = "amd64", wg_ip = "10.20.0.12" }
     us-ash  = { location = "ash", server_type = "cpx31", arch = "amd64", wg_ip = "10.20.0.13" }
     us-hil  = { location = "hil", server_type = "cpx31", arch = "amd64", wg_ip = "10.20.0.14" }
-    ap-sin  = { location = "sin", server_type = "cpx31", arch = "amd64", wg_ip = "10.20.0.15" }
+    ap-sin  = { location = "sin", server_type = "cpx32", arch = "amd64", wg_ip = "10.20.0.15" }
   }
 }
 

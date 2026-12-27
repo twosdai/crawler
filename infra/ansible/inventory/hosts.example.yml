@@ -19,11 +19,11 @@ all:
     hive_nodes:
       hosts:
         hive:
-          {ansible_host: 10.20.0.2, wg_ip: 10.20.0.2, private_ip: 10.10.1.10, public_ip: 192.0.2.2, arch: arm64, crawler_role: hive}
+          {ansible_host: 10.20.0.2, wg_ip: 10.20.0.2, private_ip: 10.10.1.10, public_ip: 192.0.2.2, arch: amd64, crawler_role: hive}
     platform_nodes:
       hosts:
         platform:
-          {ansible_host: 10.20.0.3, wg_ip: 10.20.0.3, private_ip: 10.10.1.20, public_ip: 192.0.2.3, arch: arm64, crawler_role: platform}
+          {ansible_host: 10.20.0.3, wg_ip: 10.20.0.3, private_ip: 10.10.1.20, public_ip: 192.0.2.3, arch: amd64, crawler_role: platform}
     worker_nodes:
       hosts:
         worker:
@@ -31,9 +31,9 @@ all:
     sensors:
       hosts:
         eu-fsn1:
-          {ansible_host: 10.20.0.11, wg_ip: 10.20.0.11, public_ip: 192.0.2.11, arch: arm64, crawler_role: sensor, public_ingress_enabled: false}
+          {ansible_host: 10.20.0.11, wg_ip: 10.20.0.11, public_ip: 192.0.2.11, arch: amd64, crawler_role: sensor, public_ingress_enabled: false}
         eu-hel1:
-          {ansible_host: 10.20.0.12, wg_ip: 10.20.0.12, public_ip: 192.0.2.12, arch: arm64, crawler_role: sensor, public_ingress_enabled: false}
+          {ansible_host: 10.20.0.12, wg_ip: 10.20.0.12, public_ip: 192.0.2.12, arch: amd64, crawler_role: sensor, public_ingress_enabled: false}
         us-ash:
           {ansible_host: 10.20.0.13, wg_ip: 10.20.0.13, public_ip: 192.0.2.13, arch: amd64, crawler_role: sensor, public_ingress_enabled: false}
         us-hil:
