@@ -85,7 +85,7 @@ func main() {
 		orch.TTY = pipeline.DirTTYLoader{BaseDir: *ttyDir}
 	}
 
-	var reports []pipeline.PipelineReport
+	reports := make([]pipeline.PipelineReport, 0)
 	queue := streamJobQueue{
 		process: func(ctx context.Context, job pipeline.AnalysisJob) error {
 			rep, err := orch.ProcessJob(ctx, job)
