@@ -360,54 +360,85 @@ func (p *OpenAICompatibleProvider) AnalyzeAttack(ctx context.Context, req AIAnal
 		return AIAnalysisResult{}, fmt.Errorf("marshal ai request: %w", err)
 	}
 
+	content, usage, err := p.completeJSON(ctx, aiInstructions, reqPayload, maxCompletionTokens)
+	if errors.Is(err, errLLMBudget) {
+		result, err := p.fallback.AnalyzeAttack(ctx, req)
+		result.budgetFallback = true
+		return result, err
+	}
+	if err != nil {
+		return AIAnalysisResult{}, err
+	}
+	var result AIAnalysisResult
+	if err := json.Unmarshal([]byte(content), &result); err != nil {
+		return AIAnalysisResult{}, fmt.Errorf("decode llm analysis json: %w", err)
+	}
+	result.Provider = "openai-compatible"
+	result.Model = p.model
+	result.PromptTokens = usage.prompt
+	result.CompletionTokens = usage.completion
+	if err := result.Validate(); err != nil {
+		return AIAnalysisResult{}, fmt.Errorf("invalid llm schema: %w", err)
+	}
+	return result, nil
+}
+
+var errLLMBudget = errors.New("llm daily token budget exhausted")
+
+type completionUsage struct {
+	prompt, completion int
+	requested          bool
+}
+
+func (p *OpenAICompatibleProvider) completeJSON(ctx context.Context, instructions string, input []byte, maxTokens int) (string, completionUsage, error) {
+	var usage completionUsage
 	body := map[string]any{
 		"model":      p.model,
-		"max_tokens": maxCompletionTokens,
+		"max_tokens": maxTokens,
 		"response_format": map[string]string{
 			"type": "json_object",
 		},
 		"messages": []map[string]string{
 			{
 				"role":    "system",
-				"content": aiInstructions,
+				"content": instructions,
 			},
 			{
 				"role":    "user",
-				"content": string(reqPayload),
+				"content": string(input),
 			},
 		},
 	}
 	bodyBytes, err := json.Marshal(body)
 	if err != nil {
-		return AIAnalysisResult{}, err
+		return "", usage, err
 	}
 
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, p.endpoint+"/chat/completions", bytes.NewReader(bodyBytes))
 	if err != nil {
-		return AIAnalysisResult{}, err
+		return "", usage, err
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Authorization", "Bearer "+p.apiKey)
 
-	reserved := int64(len(aiInstructions) + len(reqPayload) + 128 + maxCompletionTokens)
+	reserved := int64(len(instructions) + len(input) + 128 + maxTokens)
 	day, ok := p.reserveTokens(time.Now(), reserved)
 	if !ok {
-		result, err := p.fallback.AnalyzeAttack(ctx, req)
-		result.budgetFallback = true
-		return result, err
+		return "", usage, errLLMBudget
 	}
+	usage.requested = true
 	resp, err := p.client.Do(httpReq)
 	if err != nil {
-		return AIAnalysisResult{}, fmt.Errorf("llm request failed: %w", err)
+		return "", usage, fmt.Errorf("llm request failed: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
 	if err != nil {
-		return AIAnalysisResult{}, fmt.Errorf("read llm response: %w", err)
+		return "", usage, fmt.Errorf("read llm response: %w", err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return AIAnalysisResult{}, fmt.Errorf("llm endpoint returned status %d", resp.StatusCode)
+		return "", usage, fmt.Errorf("llm endpoint returned status %d", resp.StatusCode)
 	}
 
 	var envelope struct {
@@ -422,29 +453,16 @@ func (p *OpenAICompatibleProvider) AnalyzeAttack(ctx context.Context, req AIAnal
 		} `json:"usage"`
 	}
 	if err := json.Unmarshal(respBytes, &envelope); err != nil {
-		return AIAnalysisResult{}, fmt.Errorf("decode llm envelope: %w", err)
+		return "", usage, fmt.Errorf("decode llm envelope: %w", err)
 	}
-	var prompt, completion int
-	if usage := envelope.Usage; usage != nil && usage.PromptTokens > 0 && usage.CompletionTokens >= 0 {
-		prompt, completion = usage.PromptTokens, usage.CompletionTokens
-		p.reconcileTokens(day, reserved, int64(prompt), int64(completion))
+	if reported := envelope.Usage; reported != nil && reported.PromptTokens > 0 && reported.CompletionTokens >= 0 {
+		usage.prompt, usage.completion = reported.PromptTokens, reported.CompletionTokens
+		p.reconcileTokens(day, reserved, int64(usage.prompt), int64(usage.completion))
 	}
 	if len(envelope.Choices) == 0 {
-		return AIAnalysisResult{}, errors.New("llm response contained no choices")
+		return "", usage, errors.New("llm response contained no choices")
 	}
-
-	var result AIAnalysisResult
-	if err := json.Unmarshal([]byte(envelope.Choices[0].Message.Content), &result); err != nil {
-		return AIAnalysisResult{}, fmt.Errorf("decode llm analysis json: %w", err)
-	}
-	result.Provider = "openai-compatible"
-	result.Model = p.model
-	result.PromptTokens = prompt
-	result.CompletionTokens = completion
-	if err := result.Validate(); err != nil {
-		return AIAnalysisResult{}, fmt.Errorf("invalid llm schema: %w", err)
-	}
-	return result, nil
+	return envelope.Choices[0].Message.Content, usage, nil
 }
 
 func (p *OpenAICompatibleProvider) reserveTokens(now time.Time, tokens int64) (time.Time, bool) {

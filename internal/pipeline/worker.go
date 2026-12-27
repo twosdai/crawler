@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -146,6 +147,7 @@ type Orchestrator struct {
 	ModelVersion   string
 	SandboxVersion string
 	Stats          OrchestratorStats
+	judgeMu        sync.Mutex
 	now            func() time.Time
 }
 
@@ -303,7 +305,13 @@ func (o *Orchestrator) ProcessJob(ctx context.Context, job AnalysisJob) (Pipelin
 		Warnings:       warnings,
 	}
 
-	if len(timeline.Commands) > 0 {
+	useConfiguredAI, err := o.shouldAnalyzeRemotely(ctx, timeline, payloadSHAs, version)
+	if err != nil {
+		return PipelineReport{}, err
+	}
+	cacheSession := useConfiguredAI && len(timeline.Commands) > 0 &&
+		(len(timeline.DroppedFiles) == 0 || len(payloadSHAs) > 0)
+	if cacheSession {
 		cachedSess, found, err := o.Dedup.LookupSession(ctx, dedupKey, version)
 		if err != nil {
 			return PipelineReport{}, fmt.Errorf("lookup session dedup: %w", err)
@@ -331,8 +339,6 @@ func (o *Orchestrator) ProcessJob(ctx context.Context, job AnalysisJob) (Pipelin
 	}
 
 	// 6. Run AI analysis stage and cache result for future dedup hits.
-	useConfiguredAI := len(timeline.Commands) > 0 || len(timeline.DroppedFiles) > 0 || len(payloadSHAs) > 0 ||
-		slices.ContainsFunc(timeline.Credentials, func(attempt CredentialAttempt) bool { return attempt.Success })
 	ai := o.AI
 	if !useConfiguredAI {
 		ai = &MockAIProvider{}
@@ -343,7 +349,7 @@ func (o *Orchestrator) ProcessJob(ctx context.Context, job AnalysisJob) (Pipelin
 		Payloads: payloadResults,
 		IOCs:     mergedIOCs,
 	})
-	if o.Metrics != nil && useConfiguredAI {
+	if o.Metrics != nil && useConfiguredAI && !aiRes.budgetFallback {
 		provider := aiRes.Provider
 		if provider == "" {
 			provider = "unknown"
@@ -360,7 +366,7 @@ func (o *Orchestrator) ProcessJob(ctx context.Context, job AnalysisJob) (Pipelin
 	report.AIAnalysis = &aiRes
 
 	incomplete := slices.ContainsFunc(payloadResults, func(p StaticAnalysisResult) bool { return p.Incomplete })
-	if len(timeline.Commands) > 0 && !incomplete && !aiRes.budgetFallback {
+	if cacheSession && !incomplete && !aiRes.budgetFallback {
 		if aiJSON, err := json.Marshal(aiRes); err == nil {
 			_ = o.Dedup.StoreSession(ctx, dedupKey, CachedSessionAnalysis{
 				CommandHashHex:     cmdHashHex,
