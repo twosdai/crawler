@@ -10,7 +10,9 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -39,6 +41,7 @@ type options struct {
 	jobLease                                    time.Duration
 	sandbox, once, mockAI                       bool
 	aiDailyTokenBudget                          string
+	aiModel                                     string
 	aiMaxPromptBytes, aiMaxDecompiledBytes      int
 }
 
@@ -55,6 +58,7 @@ func main() {
 	flag.BoolVar(&opts.sandbox, "sandbox", false, "enable air-gapped Docker sandbox for binary decompilation")
 	flag.BoolVar(&opts.once, "once", true, "drain the current PostgreSQL queue and exit instead of polling")
 	flag.BoolVar(&opts.mockAI, "mock-ai", false, "use the mock AI provider even if a remote provider is configured")
+	opts.bindModelFlag(flag.CommandLine)
 	flag.StringVar(&opts.aiDailyTokenBudget, "ai-daily-token-budget", os.Getenv("CRAWLER_AI_DAILY_TOKEN_BUDGET"),
 		"remote AI token budget per worker per UTC day (0 or unset uses the default)")
 	flag.IntVar(&opts.aiMaxPromptBytes, "ai-max-prompt-bytes", 0, "remote AI prompt byte limit (0 uses 16 KiB)")
@@ -80,31 +84,57 @@ func main() {
 	}
 }
 
-func run(ctx context.Context, opts options, databaseURL string, logger *slog.Logger, output io.Writer) error {
-	var aiProvider pipeline.AIProvider = &pipeline.MockAIProvider{}
+func (opts *options) bindModelFlag(fs *flag.FlagSet) {
+	fs.StringVar(&opts.aiModel, "ai-model", os.Getenv("CRAWLER_LLM_MODEL"), "remote AI model identifier (or set CRAWLER_LLM_MODEL)")
+}
+
+func loadLLMAPIKey() (string, error) {
+	if dir := os.Getenv("CREDENTIALS_DIRECTORY"); dir != "" {
+		key, err := os.ReadFile(filepath.Join(dir, "llm-api-key"))
+		switch {
+		case err == nil:
+			if value := strings.TrimSpace(string(key)); value != "" {
+				return value, nil
+			}
+			return "", errors.New("llm-api-key credential is empty")
+		case !errors.Is(err, os.ErrNotExist):
+			return "", fmt.Errorf("read llm-api-key credential: %w", err)
+		}
+	}
+	return strings.TrimSpace(os.Getenv("CRAWLER_LLM_API_KEY")), nil
+}
+
+func newAIProvider(opts options) (pipeline.AIProvider, error) {
 	if endpoint := os.Getenv("CRAWLER_LLM_ENDPOINT"); !opts.mockAI && endpoint != "" {
 		var budget int64
 		if opts.aiDailyTokenBudget != "" {
 			var err error
 			budget, err = strconv.ParseInt(opts.aiDailyTokenBudget, 10, 64)
 			if err != nil {
-				return errors.New("AI daily token budget must be a non-negative integer")
+				return nil, errors.New("AI daily token budget must be a non-negative integer")
 			}
 		}
-		p, err := pipeline.NewOpenAICompatibleProvider(pipeline.OpenAICompatibleConfig{
+		key, err := loadLLMAPIKey()
+		if err != nil {
+			return nil, err
+		}
+		return pipeline.NewOpenAICompatibleProvider(pipeline.OpenAICompatibleConfig{
 			Endpoint:           endpoint,
-			APIKey:             os.Getenv("CRAWLER_LLM_API_KEY"),
-			Model:              os.Getenv("CRAWLER_LLM_MODEL"),
+			APIKey:             key,
+			Model:              opts.aiModel,
 			DailyTokenBudget:   budget,
 			MaxPromptBytes:     opts.aiMaxPromptBytes,
 			MaxDecompiledBytes: opts.aiMaxDecompiledBytes,
 		})
-		if err != nil {
-			return fmt.Errorf("init LLM provider: %w", err)
-		}
-		aiProvider = p
 	}
+	return &pipeline.MockAIProvider{}, nil
+}
 
+func run(ctx context.Context, opts options, databaseURL string, logger *slog.Logger, output io.Writer) error {
+	aiProvider, err := newAIProvider(opts)
+	if err != nil {
+		return fmt.Errorf("init LLM provider: %w", err)
+	}
 	artifacts, err := newArtifactLoader(opts, nil, 30*time.Second, time.Second)
 	if err != nil {
 		return fmt.Errorf("init artifact loader: %w", err)

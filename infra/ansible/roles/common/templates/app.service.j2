@@ -7,6 +7,9 @@ After=network-online.target wg-quick@wg0.service {{ common_app_after | default('
 {% set state_directory = common_app_state_directory | default('crawler-' ~ common_app_name) %}
 ExecStart=:/usr/local/bin/crawler-{{ common_app_name }}{% for arg in common_app_args | default([]) %} {{ arg | replace('%', '%%') | to_json(ensure_ascii=false) }}{% endfor +%}
 EnvironmentFile=/etc/crawler/{{ common_app_name }}.env
+{% if common_app_llm_credential | default(false) %}
+LoadCredentialEncrypted=llm-api-key:/etc/credstore.encrypted/crawler-worker-llm-api-key
+{% endif %}
 {% if common_app_artifact_credentials | default(false) %}
 {% for credential in ['s3-access-key', 's3-secret-key', 'shipper-key'] %}
 LoadCredentialEncrypted={{ credential }}:/etc/credstore.encrypted/crawler-{{ common_app_name }}-{{ credential }}
