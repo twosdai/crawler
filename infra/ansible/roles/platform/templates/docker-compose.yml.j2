@@ -8,6 +8,9 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?supply the vaulted password}
     ports:
       - "{{ wg_ip }}:5432:5432/tcp"
+{% if crawler_grafana_postgres_password is defined %}
+      - "127.0.0.1:5432:5432/tcp"
+{% endif %}
     volumes:
       - db:/var/lib/postgresql/data
   redis:
@@ -57,6 +60,7 @@ services:
       GF_SERVER_HTTP_ADDR: "{{ wg_ip }}"
     volumes:
       - ./provisioning:/etc/grafana/provisioning:ro
+      - ./dashboards:/etc/grafana/dashboards:ro
       - dashboards:/var/lib/grafana
 configs:
   redis:

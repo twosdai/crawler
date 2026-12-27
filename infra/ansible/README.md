@@ -80,6 +80,13 @@ documentation-only public addresses; it is not a deployment inventory.
    `crawler_postgres_password`, `crawler_redis_password` and
    `crawler_grafana_password` using at least 24 characters from
    `A–Z, a–z, 0–9, _, -`.
+   To enable the **Attack Session Lineage** dashboard, also supply an
+   independent vaulted `crawler_grafana_postgres_password` using the
+   same character and length rules. The attack tables must exist (the Go
+   services apply their migrations). Ansible uses the existing Grafana admin
+   login to provision a TimescaleDB datasource with the restricted
+   `grafana_lineage` database login. Grafana retains its WireGuard address and
+   connects to the Compose database through a host-loopback-only port.
 3. On the platform host, verify the identity of the 200 GB attached volume
    against the inventory's `crawler_data_device` and prepare an ext4
    filesystem **only if the volume is new and empty**. The role never
