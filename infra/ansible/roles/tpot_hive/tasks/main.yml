@@ -52,3 +52,8 @@
   vars:
     common_app_name: sessionizer
     common_app_after: crawler-hive.service
+    common_app_args:
+      - "-spool-dir={{ crawler_sessionizer_spool_dir | default('.') }}"
+      - -once=false
+      - "-metrics-addr={{ wg_ip }}:9102"
+    common_app_read_only_paths: "{{ [crawler_sessionizer_spool_dir] if crawler_sessionizer_spool_dir is defined else [] }}"

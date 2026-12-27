@@ -89,19 +89,28 @@ documentation-only public addresses; it is not a deployment inventory.
    by architecture (`arm64` or `amd64`) and app name (`sessionizer`,
    `shipper`, `api`, `worker`). Pass application-specific settings as
    systemd environment-file text under `crawler_go_environment` keyed
-   by app name. The repository's application scaffolds are not a
-   complete ingestion, replay or query pipeline. The artifact shipper
-   runs unprivileged; grant it only the read/write access its eventual
-   capture-directory contract requires.
+   by app name. The API listens on loopback port 8080 behind the existing
+   private proxy. The API, sessionizer and worker need `DATABASE_URL` for
+   the platform's WireGuard PostgreSQL address.
+   The sessionizer polls its state directory by default; set
+   `crawler_sessionizer_spool_dir` for an existing read-only Cowrie input
+   directory. The shipper reads the local Cowrie downloads directory and
+   stores objects in its own state directory without deleting the originals.
+   Provide the separate transfer/ingestion path between hosts; these roles
+   do not upload to S3 or forward Cowrie JSONL to the sessionizer. Set
+   `crawler_worker_artifacts_dir` and `crawler_worker_tty_dir` if the
+   worker has existing read-only local inputs. Ensure each service can
+   read its configured inputs. Prometheus scrapes sessionizer, worker and
+   shipper via WireGuard on ports 9102, 9103 and 9104 respectively.
 5. Run from the repository root:
    `ansible-playbook -i /secure/path/hosts.json infra/ansible/playbooks/site.yml -e @/secure/path/vault.yml --ask-vault-pass`.
-   The platform playbook also targets the x86 worker. To prepare an
-   optional worker sandbox, preload an operator-reviewed,
-   digest-pinned Ghidra/rizin image and pass its reference as
-   `crawler_analysis_image`. The root-only runner accepts a mode and
-   a sample on standard input, with no network and a read-only root
-   filesystem. The Go worker has no Docker socket or Docker group
-   access; its integration with a trusted executor is separate.
+   When supplying the Go worker binary, preload the version-pinned
+   Ghidra, Rizin, JADX and YARA images from `make sandbox-images` on
+   the worker. The Go runner calls Docker directly and does not pull
+   images. Its systemd unit grants access to the Docker group, which is
+   equivalent to root on that host; run it only on the isolated worker.
+   The separate root-only wrapper configured by `crawler_analysis_image`
+   is not used by the Go service.
 
 ## Verify before considering sensor rollout
 

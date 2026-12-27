@@ -126,6 +126,17 @@
     common_compose_changed: "{{ platform_secrets.changed or platform_redis.changed or platform_templates.changed }}"
     common_compose_secret: true
 
+- name: Wait for TimescaleDB before starting Go database clients
+  ansible.builtin.command: docker compose exec -T timescaledb pg_isready -h 127.0.0.1 -U crawler -d crawler
+  args:
+    chdir: "{{ crawler_root }}/platform"
+  register: platform_postgres_ready
+  until: platform_postgres_ready.rc == 0
+  retries: 30
+  delay: 2
+  changed_when: false
+  when: (crawler_go_binaries | default({})).get(arch, {}).keys() | intersect(['api', 'sessionizer', 'worker']) | length > 0
+
 - name: Provision the Go Query API
   ansible.builtin.include_role:
     name: common
