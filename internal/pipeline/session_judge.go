@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sort"
 	"strings"
 	"time"
 )
@@ -32,13 +33,7 @@ func (p *OpenAICompatibleProvider) JudgeSession(ctx context.Context, commands []
 
 func (p *OpenAICompatibleProvider) judgeSession(ctx context.Context, commands []string) (sessionVerdict, completionUsage, error) {
 	var verdict sessionVerdict
-	input, err := json.Marshal(commands)
-	if err != nil {
-		return verdict, completionUsage{}, err
-	}
-	if len(input) > min(4096, p.promptLimit-len(judgeInstructions)) {
-		return verdict, completionUsage{}, errors.New("session commands exceed judge prompt limit")
-	}
+	input := boundedJudgeInput(commands, min(4096, p.promptLimit-len(judgeInstructions)))
 	content, usage, err := p.completeJSON(ctx, judgeInstructions, input, 128)
 	if err != nil {
 		return verdict, usage, err
@@ -50,6 +45,43 @@ func (p *OpenAICompatibleProvider) judgeSession(ctx context.Context, commands []
 		return verdict, usage, errors.New("incomplete session judge verdict")
 	}
 	return verdict, usage, nil
+}
+
+func boundedJudgeInput(commands []string, limit int) []byte {
+	if commands == nil {
+		return []byte("null")
+	}
+	input := []byte{'['}
+	for i, command := range commands {
+		remaining := limit - len(input) - 1
+		if i > 0 {
+			remaining--
+		}
+		if remaining < 2 {
+			break
+		}
+		prefix := trimUTF8(command, remaining-2)
+		encoded, _ := json.Marshal(prefix)
+		if len(encoded) > remaining {
+			end := sort.Search(len(prefix), func(n int) bool {
+				data, _ := json.Marshal(trimUTF8(prefix, n))
+				return len(data) > remaining
+			})
+			prefix = trimUTF8(prefix, end-1)
+			encoded, _ = json.Marshal(prefix)
+		}
+		if i > 0 && prefix == "" && command != "" {
+			break
+		}
+		if i > 0 {
+			input = append(input, ',')
+		}
+		input = append(input, encoded...)
+		if prefix != command {
+			break
+		}
+	}
+	return append(input, ']')
 }
 
 func (o *Orchestrator) shouldAnalyzeRemotely(ctx context.Context, timeline ReplayTimeline, payloadSHAs []string, version AnalysisVersion) (bool, error) {
