@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
+	"errors"
 	"flag"
 	"io"
 	"net/http"
@@ -12,9 +13,35 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/twosdai/crawler/internal/shipper"
 )
+
+func TestScanBatchSettlesFilesBeforeShipping(t *testing.T) {
+	const settleAge = time.Millisecond
+	spool := t.TempDir()
+	store, err := shipper.NewLocalStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sh, err := shipper.New(shipper.Config{SpoolDir: spool, SettleAge: settleAge}, store, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := scanBatch(ctx, sh, settleAge); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled batch: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(spool, "sample.bin"), []byte("complete"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	records, err := scanBatch(context.Background(), sh, settleAge)
+	if err != nil || len(records) != 1 {
+		t.Fatalf("settled batch: %d records, %v", len(records), err)
+	}
+}
 
 func TestOpenStoreUploadsEncryptedArtifact(t *testing.T) {
 	key := bytes.Repeat([]byte{1}, 32)

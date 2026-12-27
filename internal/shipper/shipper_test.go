@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/twosdai/crawler/internal/observability"
 )
@@ -30,6 +31,7 @@ func TestConfigValidate(t *testing.T) {
 		{"valid 32-byte key", Config{SpoolDir: "/var/spool/crawler", EncryptionKey: make([]byte, 32)}, false},
 		{"short encryption key", Config{SpoolDir: "/var/spool/crawler", EncryptionKey: make([]byte, 16)}, true},
 		{"negative max file size", Config{SpoolDir: "/var/spool/crawler", MaxFileSizeBytes: -1}, true},
+		{"negative settle age", Config{SpoolDir: "/var/spool/crawler", SettleAge: -time.Second}, true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			if err := tt.cfg.Validate(); (err != nil) != tt.wantErr {
@@ -153,6 +155,60 @@ func (m *memoryStore) Put(_ context.Context, key string, data []byte, meta Objec
 	m.objects[key] = cp
 	m.meta[key] = meta
 	return nil
+}
+
+func TestShipperWaitsForStableSpoolFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "upload")
+	store := newMemoryStore()
+	const settle = 15 * time.Second
+	sh, err := New(Config{SpoolDir: dir, SettleAge: settle}, store, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Unix(1700000000, 0)
+	sh.now = func() time.Time { return now }
+	write := func(content string, modTime time.Time) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, modTime, modTime); err != nil {
+			t.Fatal(err)
+		}
+	}
+	scan := func(want int) []ArtifactRecord {
+		t.Helper()
+		records, err := sh.ScanOnce(context.Background())
+		if err != nil || len(records) != want {
+			t.Fatalf("ScanOnce returned %d records, %v; want %d records, no error", len(records), err, want)
+		}
+		if want == 0 && len(store.objects) != 0 {
+			t.Fatal("unsettled upload reached the store")
+		}
+		return records
+	}
+
+	scan(0)
+	write("part", now)
+	scan(0)
+	now = now.Add(5 * time.Second)
+	scan(0)
+	write("partial", now.Add(-settle))
+	scan(0)
+	now = now.Add(settle)
+	write("payload", now.Add(3*time.Second))
+	scan(0)
+	now = now.Add(settle)
+	scan(0)
+	now = now.Add(3 * time.Second)
+	record := scan(1)[0]
+	if got := string(store.objects[record.ObjectKey]); got != "payload" || record.Deduplicated {
+		t.Fatalf("first upload = %q, deduplicated=%v", got, record.Deduplicated)
+	}
+	if record := scan(1)[0]; !record.Deduplicated || len(store.objects) != 1 {
+		t.Fatal("unchanged payload uploaded twice")
+	}
 }
 
 func TestShipperScanOnceEncryptsDedupsAndDeletes(t *testing.T) {
