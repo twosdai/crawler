@@ -2,10 +2,13 @@ package pipeline
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -74,12 +77,12 @@ func TestDockerSandboxRunnerIsolationAndFallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Analyze: %v", err)
 	}
-	if len(calls) != 2 {
-		t.Fatalf("expected 2 sandbox calls (ghidra + rizin fallback), got %d", len(calls))
+	if len(calls) != 3 {
+		t.Fatalf("expected 3 sandbox calls (ghidra, rizin fallback, yara), got %d", len(calls))
 	}
 	for i, c := range calls {
 		joined := strings.Join(c, " ")
-		for _, required := range []string{"--network=none", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges"} {
+		for _, required := range []string{"--network=none", "--pull=never", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges"} {
 			if !strings.Contains(joined, required) {
 				t.Errorf("call %d missing %s: %s", i, required, joined)
 			}
@@ -164,5 +167,130 @@ func TestDockerSandboxRunnerKillsContainerOnTimeout(t *testing.T) {
 	}
 	if runCount != 1 {
 		t.Fatalf("expected fallback to be skipped after timeout, got %d container runs", runCount)
+	}
+}
+
+func TestSandboxConfigRequiresPinnedImages(t *testing.T) {
+	if err := DefaultSandboxConfig().Validate(); err != nil {
+		t.Fatalf("default config: %v", err)
+	}
+	for _, image := range []string{"crawler/x", "crawler/x:latest", "localhost:5000/x"} {
+		cfg := DefaultSandboxConfig()
+		cfg.YaraImage = image
+		if err := cfg.Validate(); err == nil {
+			t.Errorf("image %q accepted", image)
+		}
+	}
+	cfg := DefaultSandboxConfig()
+	cfg.RizinImage = "crawler/x@sha256:" + strings.Repeat("a", 64)
+	if err := cfg.Validate(); err != nil {
+		t.Errorf("digest reference rejected: %v", err)
+	}
+}
+
+func TestStaticAnalyzerMergesYaraMatches(t *testing.T) {
+	execFn := func(_ context.Context, _ string, args ...string) ([]byte, error) {
+		target := args[len(args)-1]
+		return []byte("warning: slow rule\ncryptominer_stratum " + target + "\nimage_only_rule " + target + "\n"), nil
+	}
+	runner, err := NewDockerSandboxRunner(DefaultSandboxConfig(), execFn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := (&StaticAnalyzer{Sandbox: runner}).Analyze(context.Background(), "m.sh", []byte("xmrig\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"cryptominer_stratum", "image_only_rule"}
+	if !slices.Equal(res.RuleMatches, want) {
+		t.Errorf("RuleMatches = %v, want %v", res.RuleMatches, want)
+	}
+}
+
+func TestFailedYaraScanIsNotCached(t *testing.T) {
+	scanFails := true
+	execFn := func(_ context.Context, _ string, args ...string) ([]byte, error) {
+		if !slices.Contains(args, "yara") {
+			return nil, errors.New("decompiler unavailable")
+		}
+		if scanFails {
+			return nil, errors.New("scan broke")
+		}
+		return []byte("image_only_rule " + args[len(args)-1] + "\n"), nil
+	}
+	runner, err := NewDockerSandboxRunner(DefaultSandboxConfig(), execFn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	orch, err := NewOrchestrator(nil, &StaticAnalyzer{Sandbox: runner}, &MockAIProvider{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := []byte("echo hello\n")
+	sha := fmt.Sprintf("%x", sha256.Sum256(payload))
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, sha), payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	orch.Artifacts = DirArtifactLoader{Dir: dir}
+	process := func(session string) PipelineReport {
+		t.Helper()
+		report, err := orch.ProcessJob(context.Background(), AnalysisJob{JobID: session, SessionID: session, Events: []CowrieEvent{
+			{EventID: "cowrie.command.input", Session: session, Input: "id"},
+			{EventID: EventSessionFileDownload, Session: session, SHASum: sha},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return report
+	}
+
+	process("first")
+	scanFails = false
+	second := process("second")
+	if second.Deduplicated || len(second.Payloads) != 1 || !slices.Equal(second.Payloads[0].RuleMatches, []string{"image_only_rule"}) {
+		t.Fatalf("incomplete analysis was reused: %+v", second)
+	}
+	if third := process("third"); !third.Deduplicated {
+		t.Fatal("complete analysis was not cached")
+	}
+}
+
+func TestDockerSandboxRunnerUserMatchesDaemonMode(t *testing.T) {
+	for _, tc := range []struct{ name, options, want string }{
+		{"rootful", "[name=seccomp,profile=builtin name=cgroupns]", "--user=" + sandboxUser()},
+		{"rootless", "[name=seccomp,profile=builtin name=rootless name=cgroupns]", "--user=0:0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			infoCalls := 0
+			var runs [][]string
+			execFn := func(_ context.Context, _ string, args ...string) ([]byte, error) {
+				if args[0] != "info" {
+					runs = append(runs, args)
+					return nil, nil
+				}
+				infoCalls++
+				if infoCalls == 1 {
+					return nil, errors.New("daemon starting")
+				}
+				return []byte(tc.options), nil
+			}
+			runner, err := NewDockerSandboxRunner(DefaultSandboxConfig(), execFn)
+			if err != nil {
+				t.Fatal(err)
+			}
+			runner.detectRootless = true
+			if _, err := runner.ScanYara(context.Background(), "s", nil); err == nil || len(runs) != 0 {
+				t.Fatalf("err = %v, runs = %v", err, runs)
+			}
+			for range 2 {
+				if _, err := runner.ScanYara(context.Background(), "s", nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if infoCalls != 2 || len(runs) != 2 || !slices.Contains(runs[0], tc.want) || !slices.Contains(runs[1], tc.want) {
+				t.Errorf("info calls = %d, runs = %v, want %s", infoCalls, runs, tc.want)
+			}
+		})
 	}
 }

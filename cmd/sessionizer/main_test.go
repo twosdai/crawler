@@ -426,3 +426,204 @@ func newTestReader(t *testing.T, opts options) (*spoolReader, *pipeline.MemoryJo
 		jsonlOffsets: make(map[fileID]jsonlState),
 	}, q
 }
+
+func TestFollowResumesAfterRestart(t *testing.T) {
+	const (
+		login  = `{"eventid":"cowrie.login.success","session":"a","timestamp":"2026-01-01T00:00:00Z"}` + "\n"
+		input  = `{"eventid":"cowrie.command.input","session":"a","timestamp":"2026-01-01T00:00:01Z","input":"id"}` + "\n"
+		closed = `{"eventid":"cowrie.session.closed","session":"a","timestamp":"2026-01-01T00:00:02Z"}` + "\n"
+		other  = `{"eventid":"cowrie.session.closed","session":"b","timestamp":"2026-01-01T00:00:03Z"}` + "\n"
+	)
+	appendTo := func(t *testing.T, path, data string) {
+		t.Helper()
+		f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.WriteString(data); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// scanOnce simulates one process lifetime and returns the jobs it emitted.
+	scanOnce := func(t *testing.T, path string) []pipeline.AnalysisJob {
+		t.Helper()
+		reader, q := newTestReader(t, options{cowrie: path})
+		defer func() { _ = reader.Close() }()
+		if err := reader.scan(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		var jobs []pipeline.AnalysisJob
+		for q.Len() > 0 {
+			job, err := q.Dequeue(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			jobs = append(jobs, job)
+		}
+		return jobs
+	}
+	expect := func(t *testing.T, jobs []pipeline.AnalysisJob, id string, events int) {
+		t.Helper()
+		if len(jobs) != 1 || jobs[0].JobID != id || len(jobs[0].Events) != events {
+			t.Fatalf("jobs = %+v, want %s with %d events", jobs, id, events)
+		}
+	}
+
+	t.Run("open session and partial line", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "cowrie.json")
+		appendTo(t, path, login+input[:20])
+		if jobs := scanOnce(t, path); len(jobs) != 0 {
+			t.Fatalf("jobs = %+v", jobs)
+		}
+		appendTo(t, path, input[20:]+closed)
+		expect(t, scanOnce(t, path), "job-000001-a", 3)
+		if jobs := scanOnce(t, path); len(jobs) != 0 {
+			t.Fatalf("replayed jobs: %+v", jobs)
+		}
+		appendTo(t, path, other)
+		expect(t, scanOnce(t, path), "job-000002-b", 1)
+	})
+
+	t.Run("rotated while stopped", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "cowrie.json")
+		appendTo(t, path, login)
+		scanOnce(t, path)
+		appendTo(t, path, input)
+		if err := os.Rename(path, path+".2026-01-01"); err != nil {
+			t.Fatal(err)
+		}
+		appendTo(t, path, closed)
+		expect(t, scanOnce(t, path), "job-000001-a", 3)
+	})
+
+	for name, repoint := range map[string]bool{"symlink target rotated": false, "symlink repointed": true} {
+		t.Run(name, func(t *testing.T) {
+			logs := t.TempDir()
+			target := filepath.Join(logs, "cowrie.json")
+			link := filepath.Join(t.TempDir(), "cowrie.json")
+			appendTo(t, target, login)
+			if err := os.Symlink(target, link); err != nil {
+				t.Fatal(err)
+			}
+			scanOnce(t, link)
+			appendTo(t, target, input)
+			if repoint {
+				next := filepath.Join(t.TempDir(), "cowrie.json")
+				appendTo(t, next, closed)
+				if err := os.Remove(link); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(next, link); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if err := os.Rename(target, target+".2026-01-01"); err != nil {
+					t.Fatal(err)
+				}
+				appendTo(t, target, closed)
+			}
+			expect(t, scanOnce(t, link), "job-000001-a", 3)
+		})
+	}
+
+	for name, replacement := range map[string]string{
+		"truncated while stopped": other,
+		"rewritten in place":      other + strings.Repeat("\n", len(closed)),
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "cowrie.json")
+			appendTo(t, path, closed)
+			expect(t, scanOnce(t, path), "job-000001-a", 1)
+			if err := os.WriteFile(path, []byte(replacement), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			expect(t, scanOnce(t, path), "job-000002-b", 1)
+		})
+	}
+
+	t.Run("corrupt state is not silently replayed", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "cowrie.json")
+		appendTo(t, path, closed)
+		appendTo(t, path+".sessionizer-state", "{")
+		reader, q := newTestReader(t, options{cowrie: path})
+		defer func() { _ = reader.Close() }()
+		if err := reader.scan(context.Background()); err == nil || q.Len() != 0 {
+			t.Fatalf("err = %v, jobs = %d", err, q.Len())
+		}
+	})
+}
+
+func TestFollowDoesNotOverwriteNonStateFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "cowrie.json")
+	record := `{"eventid":"cowrie.session.closed","session":"a","timestamp":"2026-01-01T00:00:00Z"}` + "\n"
+	if err := os.WriteFile(path, []byte(record), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reader, q := newTestReader(t, options{cowrie: path, stateFile: path})
+	defer func() { _ = reader.Close() }()
+	if err := reader.scan(context.Background()); err == nil || q.Len() != 0 {
+		t.Fatalf("err = %v, jobs = %d", err, q.Len())
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != record {
+		t.Fatalf("log was modified: %q, %v", data, err)
+	}
+}
+
+func TestFollowRestartsWithUnlistableLogDirectory(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root can list any directory")
+	}
+	record := func(session string) string {
+		return `{"eventid":"cowrie.session.closed","session":"` + session + `","timestamp":"2026-01-01T00:00:00Z"}` + "\n"
+	}
+	for name, rotate := range map[string]bool{"live log": false, "rotated log": true} {
+		t.Run(name, func(t *testing.T) {
+			logs := t.TempDir()
+			target := filepath.Join(logs, "cowrie.json")
+			link := filepath.Join(t.TempDir(), "cowrie.json")
+			if err := os.WriteFile(target, []byte(record("a")), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, link); err != nil {
+				t.Fatal(err)
+			}
+			scanOnce := func() int {
+				t.Helper()
+				reader, q := newTestReader(t, options{cowrie: link, stateFile: link + ".state"})
+				defer func() { _ = reader.Close() }()
+				if err := reader.scan(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+				return q.Len()
+			}
+			scanOnce()
+			if rotate {
+				if err := os.Rename(target, target+".1"); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(target, []byte(record("b")), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				f, err := os.OpenFile(target, os.O_APPEND|os.O_WRONLY, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, err = f.WriteString(record("b"))
+				if closeErr := f.Close(); err != nil || closeErr != nil {
+					t.Fatal(err, closeErr)
+				}
+			}
+			if err := os.Chmod(logs, 0o100); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(logs, 0o700) })
+			if jobs := scanOnce(); jobs != 1 {
+				t.Fatalf("jobs = %d, want only the new session", jobs)
+			}
+		})
+	}
+}
