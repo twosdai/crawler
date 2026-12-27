@@ -296,6 +296,37 @@ func TestScanDirectCowrieDrainsRotatedInodeBeforeSwitching(t *testing.T) {
 	}
 }
 
+func TestScanDirectCowrieRotatesPastTruncatedTail(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "cowrie.json")
+	reader, q := newTestReader(t, options{cowrie: path})
+	ctx := context.Background()
+
+	session1 := `{"eventid":"cowrie.session.connect","session":"trunc-1","timestamp":"2026-12-26T18:00:00Z","src_ip":"192.0.2.30","dst_port":22,"protocol":"ssh"}` + "\n" +
+		`{"eventid":"cowrie.session.closed","session":"trunc-1","timestamp":"2026-12-26T18:00:05Z"}` + "\n" +
+		`{"eventid":"cowrie.session.connect","session":"trunc-cut"` // truncated mid-record, no newline
+	session2 := `{"eventid":"cowrie.session.connect","session":"trunc-2","timestamp":"2026-12-26T18:01:00Z","src_ip":"192.0.2.31","dst_port":22,"protocol":"ssh"}` + "\n" +
+		`{"eventid":"cowrie.session.closed","session":"trunc-2","timestamp":"2026-12-26T18:01:05Z"}` + "\n"
+
+	if err := os.WriteFile(path, []byte(session1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := reader.scan(ctx); err != nil || q.Len() != 1 {
+		t.Fatalf("initial scan: jobs=%d want 1, err=%v", q.Len(), err)
+	}
+
+	// Rotate away the file with the truncated tail and create a new active log.
+	if err := os.Rename(path, path+".1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(session2), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := reader.scan(ctx); err != nil || q.Len() != 2 {
+		t.Fatalf("scan after rotation past truncated tail: jobs=%d want 2, err=%v", q.Len(), err)
+	}
+}
+
 func TestScanSpoolDirFollowsInodeRotation(t *testing.T) {
 	dir := t.TempDir()
 	reader, q := newTestReader(t, options{spoolDir: dir})

@@ -359,8 +359,18 @@ func (s *spoolReader) ingestAppended(ctx context.Context) error {
 		}
 
 		// Inode changed: drain any final bytes written to the rotated file before switching.
-		if _, err := s.readFromOpenFile(ctx, s.cowrieHandle, path, s.cowrieOffset, true); err != nil {
-			return err
+		if nextOffset, err := s.readFromOpenFile(ctx, s.cowrieHandle, path, s.cowrieOffset, true); err != nil {
+			// If the rotated file ended with a truncated/corrupt trailing line,
+			// drain any remaining complete lines and switch to the replacement inode
+			// so a malformed tail cannot permanently wedge rotation.
+			nextComplete, completeErr := s.readFromOpenFile(ctx, s.cowrieHandle, path, s.cowrieOffset, false)
+			if completeErr != nil {
+				return completeErr
+			}
+			s.cowrieOffset = nextComplete
+			s.logger.Warn("discarding unparseable tail on rotated cowrie log", "path", path, "offset", s.cowrieOffset, "error", err)
+		} else {
+			s.cowrieOffset = nextOffset
 		}
 		_ = s.Close()
 	}
