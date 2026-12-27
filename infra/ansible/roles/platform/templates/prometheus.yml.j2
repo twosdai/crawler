@@ -5,13 +5,15 @@ scrape_configs:
     static_configs:
       - targets: ["127.0.0.1:8080"]
 {% for app, group, port in [('sessionizer', 'hive_nodes', 9102), ('worker', 'worker_nodes', 9103), ('shipper', 'sensors', 9104)] %}
+{% if groups.get(group, []) %}
   - job_name: crawler-{{ app }}
     static_configs:
-{% for node in groups[group] | sort %}
+{% for node in groups.get(group, []) | sort %}
       - targets: ["{{ hostvars[node].wg_ip }}:{{ port }}"]
         labels:
           host: {{ node }}
 {% endfor %}
+{% endif %}
 {% endfor %}
 {% for exporter, port in [('node-exporter', 9100), ('cadvisor', 8088)] %}
   - job_name: {{ exporter }}
