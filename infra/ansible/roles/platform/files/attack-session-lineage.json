@@ -1,0 +1,120 @@
+{
+  "uid": "attack-session-lineage",
+  "title": "Attack Session Lineage",
+  "description": "Browse captured honeypot sessions. Outside addresses are recorded or inferred indicators, not proof of access to a remote system.",
+  "tags": ["crawler", "t-pot"],
+  "schemaVersion": 41,
+  "version": 1,
+  "timepicker": { "hidden": true },
+  "templating": {
+    "list": [
+      {
+        "name": "sensor",
+        "label": "Sensor",
+        "type": "query",
+        "datasource": { "type": "grafana-postgresql-datasource", "uid": "crawler-timescaledb" },
+        "definition": "SELECT DISTINCT sensor FROM public.attacks ORDER BY sensor",
+        "query": "SELECT DISTINCT sensor FROM public.attacks ORDER BY sensor",
+        "includeAll": true,
+        "current": { "text": "All", "value": "$__all" },
+        "multi": false,
+        "refresh": 1
+      },
+      {
+        "name": "attack_id",
+        "label": "Attack Session",
+        "type": "query",
+        "datasource": { "type": "grafana-postgresql-datasource", "uid": "crawler-timescaledb" },
+        "definition": "Recent sessions, prioritizing commands or payloads",
+        "query": "SELECT concat(a.id, ' · ', a.sensor, ' · ', to_char(a.started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'), ' UTC') AS __text, a.id AS __value FROM public.attacks a WHERE a.sensor = ANY(ARRAY[${sensor:sqlstring}]::text[]) ORDER BY (EXISTS (SELECT 1 FROM public.attack_timeline_events e WHERE e.attack_id = a.id AND e.kind IN ('command', 'command_failed')) OR EXISTS (SELECT 1 FROM public.attack_payloads p WHERE p.attack_id = a.id)) DESC, a.started_at DESC, a.id DESC LIMIT 200",
+        "refresh": 1
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "title": "Recent Interesting Sessions",
+      "description": "The latest 50 sessions in the selected sensors with recorded commands or linked payloads. Click an attack ID to open its lineage below.",
+      "type": "table",
+      "gridPos": { "x": 0, "y": 0, "w": 24, "h": 9 },
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "crawler-timescaledb" },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": { "id": "byName", "options": "attack_id" },
+            "properties": [
+              {
+                "id": "links",
+                "value": [
+                  { "title": "Open session lineage", "url": "?${sensor:queryparam}&var-attack_id=${__value.raw:percentencode}" }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "targets": [
+        { "refId": "A", "editorMode": "code", "format": "table", "rawQuery": true, "rawSql": "SELECT a.id AS attack_id, a.started_at, a.sensor, a.region, a.protocol, host(a.src_ip) AS src_ip FROM public.attacks a WHERE a.sensor = ANY(ARRAY[${sensor:sqlstring}]::text[]) AND (EXISTS (SELECT 1 FROM public.attack_timeline_events e WHERE e.attack_id = a.id AND e.kind IN ('command', 'command_failed')) OR EXISTS (SELECT 1 FROM public.attack_payloads p WHERE p.attack_id = a.id)) ORDER BY a.started_at DESC, a.id DESC LIMIT 50" }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Session Overview",
+      "type": "table",
+      "gridPos": { "x": 0, "y": 9, "w": 24, "h": 4 },
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "crawler-timescaledb" },
+      "targets": [
+        { "refId": "A", "editorMode": "code", "format": "table", "rawQuery": true, "rawSql": "SELECT id AS attack_id, sensor, region, protocol, destination_port, host(src_ip) AS src_ip, started_at, ended_at, array_to_string(mitre_techniques, ', ') AS mitre_tags FROM public.attacks WHERE id = ANY(ARRAY[${attack_id:sqlstring}]::text[])" }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Ordered Attack Lineage / Timeline",
+      "description": "Events in stored replay order. Description contains captured commands, file references or event details when available.",
+      "type": "table",
+      "gridPos": { "x": 0, "y": 13, "w": 24, "h": 12 },
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "crawler-timescaledb" },
+      "fieldConfig": { "defaults": { "custom": { "inspect": true, "wrapText": true } }, "overrides": [] },
+      "targets": [
+        { "refId": "A", "editorMode": "code", "format": "table", "rawQuery": true, "rawSql": "SELECT occurred_at AS timestamp, sequence, kind, description, terminal_output FROM public.attack_timeline_events WHERE attack_id = ANY(ARRAY[${attack_id:sqlstring}]::text[]) ORDER BY sequence ASC, occurred_at ASC" }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Files & Payloads",
+      "description": "Linked payload records only. Object keys are shown when populated by the capture pipeline.",
+      "type": "table",
+      "gridPos": { "x": 0, "y": 25, "w": 24, "h": 7 },
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "crawler-timescaledb" },
+      "targets": [
+        { "refId": "A", "editorMode": "code", "format": "table", "rawQuery": true, "rawSql": "SELECT p.sha256, p.size_bytes, p.file_type, NULLIF(p.raw_object_key, '') AS object_key FROM public.attack_payloads ap JOIN public.payloads p ON p.sha256 = ap.payload_sha256 WHERE ap.attack_id = ANY(ARRAY[${attack_id:sqlstring}]::text[]) ORDER BY p.sha256" }
+      ]
+    },
+    {
+      "id": 5,
+      "title": "Outside Addresses & IOCs",
+      "description": "Source address and stored indicators from the analysis. These do not establish whether an outbound connection succeeded.",
+      "type": "table",
+      "gridPos": { "x": 0, "y": 32, "w": 10, "h": 10 },
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "crawler-timescaledb" },
+      "fieldConfig": { "defaults": { "custom": { "inspect": true, "wrapText": true } }, "overrides": [] },
+      "targets": [
+        { "refId": "A", "editorMode": "code", "format": "table", "rawQuery": true, "rawSql": "SELECT 'source_ip' AS ioc_type, host(src_ip) AS value FROM public.attacks WHERE id = ANY(ARRAY[${attack_id:sqlstring}]::text[]) UNION SELECT ioc.value->>'type', ioc.value->>'value' FROM public.attack_analyses a CROSS JOIN LATERAL jsonb_array_elements(a.iocs) AS ioc(value) WHERE a.attack_id = ANY(ARRAY[${attack_id:sqlstring}]::text[]) ORDER BY ioc_type, value" }
+      ]
+    },
+    {
+      "id": 6,
+      "title": "Linked Analysis",
+      "description": "Stored analysis, including any suggested rules. Empty fields mean no output was stored for the selected session.",
+      "type": "table",
+      "gridPos": { "x": 10, "y": 32, "w": 14, "h": 10 },
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "crawler-timescaledb" },
+      "fieldConfig": { "defaults": { "custom": { "inspect": true, "wrapText": true } }, "overrides": [] },
+      "targets": [
+        { "refId": "A", "editorMode": "code", "format": "table", "rawQuery": true, "rawSql": "SELECT narrative, array_to_string(mitre_techniques, ', ') AS mitre_labels, array_to_string(yara_rules, E'\\n\\n') AS yara_rules, array_to_string(sigma_rules, E'\\n\\n') AS sigma_rules FROM public.attack_analyses WHERE attack_id = ANY(ARRAY[${attack_id:sqlstring}]::text[])" }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,82 @@
+---
+- name: Wait for the attack lineage tables
+  ansible.builtin.command: >-
+    docker compose exec -T timescaledb psql -X -At -U crawler -d crawler
+    -c "SELECT to_regclass('public.attack_analyses') IS NOT NULL AND to_regclass('public.attack_payloads') IS NOT NULL;"
+  args:
+    chdir: "{{ crawler_root }}/platform"
+  register: platform_lineage_schema
+  until: platform_lineage_schema.rc == 0 and platform_lineage_schema.stdout == 't'
+  retries: 15
+  delay: 2
+  changed_when: false
+
+- name: Configure the PostgreSQL read-only dashboard login
+  ansible.builtin.command: docker compose exec -T timescaledb psql -X -v ON_ERROR_STOP=1 -U crawler -d crawler
+  args:
+    chdir: "{{ crawler_root }}/platform"
+    stdin: |
+      BEGIN;
+      SELECT 'CREATE ROLE grafana_lineage' WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'grafana_lineage') \gexec
+      ALTER ROLE grafana_lineage WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS
+        PASSWORD '{{ crawler_grafana_postgres_password }}';
+      ALTER ROLE grafana_lineage SET default_transaction_read_only = on;
+      GRANT CONNECT ON DATABASE crawler TO grafana_lineage;
+      GRANT USAGE ON SCHEMA public TO grafana_lineage;
+      GRANT SELECT ON public.attack_ids, public.attacks, public.attack_timeline_events, public.attack_analyses,
+        public.attack_payloads, public.payloads TO grafana_lineage;
+      COMMIT;
+  changed_when: true
+  no_log: true
+
+- name: Look up the managed PostgreSQL datasource
+  ansible.builtin.uri:
+    url: "http://{{ wg_ip }}:3000/api/datasources/uid/crawler-timescaledb"
+    url_username: admin
+    url_password: "{{ crawler_grafana_password }}"
+    force_basic_auth: true
+    use_proxy: false
+    status_code: [200, 404]
+  register: platform_lineage_datasource
+  until: platform_lineage_datasource.status | default(-1) in [200, 404]
+  retries: 15
+  delay: 2
+  no_log: true
+
+- name: Provision the TimescaleDB datasource without saving a plaintext password file
+  ansible.builtin.uri:
+    url: "http://{{ wg_ip }}:3000/api/datasources{{ '/uid/crawler-timescaledb' if platform_lineage_datasource.status == 200 else '' }}"
+    method: "{{ 'PUT' if platform_lineage_datasource.status == 200 else 'POST' }}"
+    url_username: admin
+    url_password: "{{ crawler_grafana_password }}"
+    force_basic_auth: true
+    use_proxy: false
+    body_format: json
+    body:
+      uid: crawler-timescaledb
+      name: TimescaleDB
+      type: grafana-postgresql-datasource
+      access: proxy
+      url: 127.0.0.1:5432
+      user: grafana_lineage
+      jsonData:
+        database: crawler
+        postgresVersion: 1600
+        timescaledb: true
+        sslmode: disable
+        maxOpenConns: 5
+      secureJsonData:
+        password: "{{ crawler_grafana_postgres_password }}"
+  changed_when: true
+  no_log: true
+
+- name: Verify Grafana can query TimescaleDB as the dashboard login
+  ansible.builtin.uri:
+    url: "http://{{ wg_ip }}:3000/api/datasources/uid/crawler-timescaledb/health"
+    url_username: admin
+    url_password: "{{ crawler_grafana_password }}"
+    force_basic_auth: true
+    use_proxy: false
+  register: platform_lineage_health
+  failed_when: (platform_lineage_health.json | default({})).get('status') != 'OK'
+  no_log: true
