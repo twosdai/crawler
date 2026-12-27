@@ -126,23 +126,30 @@ func TestRunQueueExtendsLeaseWhileProcessing(t *testing.T) {
 	}
 }
 
-type slowWriter struct{ delay time.Duration }
+type slowWriter struct {
+	delay time.Duration
+	saved *atomic.Int64
+}
 
 func (w slowWriter) SaveAttackReport(ctx context.Context, _ storage.AttackReport) error {
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-time.After(w.delay):
+		if w.saved != nil {
+			w.saved.Add(1)
+		}
 		return nil
 	}
 }
 
 type heartbeatQueue struct {
-	job      pipeline.AnalysisJob
-	lease    time.Duration
-	dequeued atomic.Bool
-	extends  atomic.Int64
-	finished atomic.Bool
+	job       pipeline.AnalysisJob
+	lease     time.Duration
+	extendErr error
+	dequeued  atomic.Bool
+	extends   atomic.Int64
+	finished  atomic.Bool
 }
 
 func (q *heartbeatQueue) Dequeue(context.Context) (pipeline.AnalysisJob, error) {
@@ -169,5 +176,34 @@ func (q *heartbeatQueue) LeaseDuration() time.Duration { return q.lease }
 
 func (q *heartbeatQueue) ExtendLease(context.Context, string) error {
 	q.extends.Add(1)
-	return nil
+	return q.extendErr
+}
+
+func TestRunQueueSkipsSaveWhenLeaseLost(t *testing.T) {
+	ctx := context.Background()
+	events, err := pipeline.ParseCowrieJSONL(bytes.NewBufferString(
+		`{"eventid":"cowrie.session.connect","session":"lost","timestamp":"2026-12-26T18:00:00Z","src_ip":"192.0.2.11","dst_port":22,"protocol":"ssh"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	queue := &heartbeatQueue{
+		job:       pipeline.AnalysisJob{JobID: "lost-job", SessionID: "lost", Events: events},
+		lease:     time.Minute,
+		extendErr: pipeline.ErrJobLeaseLost,
+	}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	orch, err := pipeline.NewOrchestrator(nil, nil, &pipeline.MockAIProvider{}, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved atomic.Int64
+	if err := runQueue(ctx, orch, queue, slowWriter{saved: &saved}, true); err != nil {
+		t.Fatalf("runQueue: %v", err)
+	}
+	if saved.Load() != 0 {
+		t.Fatalf("expected expired worker not to save report, got %d saves", saved.Load())
+	}
+	if queue.finished.Load() {
+		t.Fatal("expected Finish not to be called after lease loss")
+	}
 }

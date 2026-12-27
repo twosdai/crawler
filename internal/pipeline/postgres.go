@@ -21,6 +21,9 @@ const (
 	DefaultMaxJobAttempts = 5
 )
 
+// ErrJobLeaseLost indicates that another worker reclaimed the job or it is no longer processing.
+var ErrJobLeaseLost = errors.New("job lease lost")
+
 type PostgresDedupStore struct {
 	db *sql.DB
 }
@@ -290,7 +293,7 @@ func (q *PostgresJobQueue) ExtendLease(ctx context.Context, jobID string) error 
 		return err
 	}
 	if n == 0 {
-		return fmt.Errorf("job %q is not processing or lease was lost", jobID)
+		return fmt.Errorf("job %q is not processing: %w", jobID, ErrJobLeaseLost)
 	}
 	return nil
 }
@@ -339,7 +342,7 @@ func (q *PostgresJobQueue) updateProcessingStatus(ctx context.Context, jobID, st
 		return err
 	}
 	if n == 0 {
-		return fmt.Errorf("job %q is not processing", jobID)
+		return fmt.Errorf("job %q is not processing: %w", jobID, ErrJobLeaseLost)
 	}
 	return nil
 }
