@@ -571,3 +571,59 @@ func TestFollowDoesNotOverwriteNonStateFile(t *testing.T) {
 		t.Fatalf("log was modified: %q, %v", data, err)
 	}
 }
+
+func TestFollowRestartsWithUnlistableLogDirectory(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root can list any directory")
+	}
+	record := func(session string) string {
+		return `{"eventid":"cowrie.session.closed","session":"` + session + `","timestamp":"2026-01-01T00:00:00Z"}` + "\n"
+	}
+	for name, rotate := range map[string]bool{"live log": false, "rotated log": true} {
+		t.Run(name, func(t *testing.T) {
+			logs := t.TempDir()
+			target := filepath.Join(logs, "cowrie.json")
+			link := filepath.Join(t.TempDir(), "cowrie.json")
+			if err := os.WriteFile(target, []byte(record("a")), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, link); err != nil {
+				t.Fatal(err)
+			}
+			scanOnce := func() int {
+				t.Helper()
+				reader, q := newTestReader(t, options{cowrie: link, stateFile: link + ".state"})
+				defer func() { _ = reader.Close() }()
+				if err := reader.scan(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+				return q.Len()
+			}
+			scanOnce()
+			if rotate {
+				if err := os.Rename(target, target+".1"); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(target, []byte(record("b")), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				f, err := os.OpenFile(target, os.O_APPEND|os.O_WRONLY, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, err = f.WriteString(record("b"))
+				if closeErr := f.Close(); err != nil || closeErr != nil {
+					t.Fatal(err, closeErr)
+				}
+			}
+			if err := os.Chmod(logs, 0o100); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(logs, 0o700) })
+			if jobs := scanOnce(); jobs != 1 {
+				t.Fatalf("jobs = %d, want only the new session", jobs)
+			}
+		})
+	}
+}

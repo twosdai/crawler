@@ -53,38 +53,38 @@ func (s *spoolReader) restoreState() error {
 		return fmt.Errorf("%q is not a sessionizer state file; refusing to overwrite it", s.statePath())
 	}
 
-	candidates, err := s.checkpointCandidates(state.TargetDir)
-	if err != nil {
-		return err
-	}
-	for _, path := range candidates {
-		f, info, ok := openCheckpointed(path, state)
-		if !ok {
-			continue
+	f, info, ok := openCheckpointed(s.opts.cowrie, state)
+	if !ok {
+		for _, path := range s.rotatedCandidates(state.TargetDir) {
+			if f, info, ok = openCheckpointed(path, state); ok {
+				break
+			}
 		}
+	}
+	if ok {
 		s.cowrieHandle, s.cowrieFile, s.cowrieOffset = f, info, state.Offset
 		s.saved = fileCheckpoint{id: fileID{dev: state.Dev, ino: state.Ino}, offset: state.Offset}
-		break
 	}
 	s.sessionizer.Restore(state.Sessionizer)
 	return nil
 }
 
-// checkpointCandidates lists where the checkpointed file may now be: the configured
-// path, then the files beside it and beside its symlink target, past and present.
-func (s *spoolReader) checkpointCandidates(savedTargetDir string) ([]string, error) {
-	candidates := []string{s.opts.cowrie}
+// rotatedCandidates lists the files beside the Cowrie path and beside its symlink
+// target, past and present. A directory that cannot be listed is skipped so that it
+// does not stop ingestion of the live log.
+func (s *spoolReader) rotatedCandidates(savedTargetDir string) []string {
+	var candidates []string
 	dirs := []string{filepath.Dir(s.opts.cowrie), s.targetDir(), savedTargetDir}
 	for i, dir := range dirs {
 		if dir == "" || slices.Contains(dirs[:i], dir) {
 			continue
 		}
 		entries, err := os.ReadDir(dir)
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
 		if err != nil {
-			return nil, fmt.Errorf("list Cowrie log directory: %w", err)
+			if !errors.Is(err, fs.ErrNotExist) {
+				s.logger.Warn("cannot search for a rotated cowrie log; unread lines there are skipped", "dir", dir, "error", err)
+			}
+			continue
 		}
 		for _, entry := range entries {
 			if entry.Type().IsRegular() {
@@ -92,7 +92,7 @@ func (s *spoolReader) checkpointCandidates(savedTargetDir string) ([]string, err
 			}
 		}
 	}
-	return candidates, nil
+	return candidates
 }
 
 // targetDir is the directory of the file the Cowrie path resolves to, if it resolves.
