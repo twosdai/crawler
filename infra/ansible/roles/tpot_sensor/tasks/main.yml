@@ -22,6 +22,28 @@
     - {path: "{{ crawler_tpot_root }}/cowrie/log/tty", owner: '2000', group: '2000'}
     - {path: "{{ crawler_tpot_root }}/elasticpot/log", owner: '2000', group: '2000'}
 
+- name: Create additional amd64 honeypot runtime directories
+  ansible.builtin.file:
+    path: "{{ crawler_tpot_root }}/{{ item }}"
+    state: directory
+    owner: '2000'
+    group: '2000'
+    mode: '0755'
+  loop:
+    - dionaea/log
+    - dionaea/binaries
+    - dionaea/bistreams
+    - dionaea/rtp
+    - dionaea/roots/ftp
+    - dionaea/roots/tftp
+    - dionaea/roots/www
+    - dionaea/roots/upnp
+    - ddospot/log
+    - ddospot/bl
+    - ddospot/db
+    - conpot/log
+  when: arch == 'amd64'
+
 - name: Configure the curated sensor profile
   ansible.builtin.template:
     src: docker-compose.yml.j2

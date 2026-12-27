@@ -10,6 +10,22 @@ input {
     codec => json
     type => "ElasticPot"
   }
+  file {
+    path => ["/data/dionaea/log/dionaea.json"]
+    codec => json
+    type => "Dionaea"
+  }
+  file {
+    path => ["/data/ddospot/log/dnspot.log", "/data/ddospot/log/ntpot.log", "/data/ddospot/log/ssdpot.log"]
+    codec => json
+    type => "Ddospot"
+    ecs_compatibility => disabled
+  }
+  file {
+    path => ["/data/conpot/log/conpot_IEC104.json"]
+    codec => json
+    type => "ConPot"
+  }
 {% endif %}
 }
 filter {
