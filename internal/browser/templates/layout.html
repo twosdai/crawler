@@ -19,10 +19,17 @@ textarea { width: 100%; box-sizing: border-box; }
 .columns { display: flex; gap: 20px; align-items: flex-start; }
 .columns > section { flex: 1; min-width: 0; }
 .columns > aside { width: 260px; overflow-wrap: anywhere; }
+.columns > nav { width: 220px; overflow-wrap: anywhere; }
+.columns > nav ul { list-style: none; padding: 0; }
+.current { font-weight: bold; }
+.line::before { content: attr(data-line); display: inline-block; width: 4em; padding-right: 1em; text-align: right; color: #66707c; cursor: pointer; user-select: none; }
+#selection-bar { position: fixed; bottom: 12px; left: 24px; right: 24px; background: #22303f; padding: 8px 12px; border-radius: 6px; box-shadow: 0 0 12px #000; }
+body:has(#selection-bar:not([hidden])) { padding-bottom: 14em; }
+#selection-preview { max-height: 6em; }
 </style>
 </head>
 <body>
-<header><strong><a href="/">Malware browser</a></strong>{{if .LoggedIn}}<form method="post" action="/logout"><button>Sign out</button></form>{{end}}</header>
+<header><strong><a href="/">Malware browser</a></strong>{{if .LoggedIn}}<span><a href="/">Files</a> · <a href="/sessions">Sessions</a></span>{{end}}{{if .LoggedIn}}<form method="post" action="/logout"><button>Sign out</button></form>{{end}}</header>
 <main>
 {{end}}
 
@@ -31,11 +38,30 @@ textarea { width: 100%; box-sizing: border-box; }
 </html>
 {{end}}
 
+{{define "code"}}<pre id="code">{{range .Code}}<span class="line" data-line="{{.Number}}">{{range .Segments}}{{if .URL}}<a href="{{.URL}}">{{.Text}}</a>{{else}}{{.Text}}{{end}}{{end}}
+</span>{{end}}</pre>{{end}}
+
+{{define "files"}}{{if .Session}}<nav>
+<h3><a href="{{sessionURL .Session}}">Session files</a></h3>
+<ul>{{$p := .}}{{range .SessionFiles}}<li{{if eq .SHA256 $p.Payload.SHA256}} class="current"{{end}}><a href="/payload/{{.SHA256}}?session={{$p.Session}}">{{.FileType}} {{slice .SHA256 0 12}}</a> <small>{{.SizeBytes}} B</small></li>{{end}}</ul>
+{{if gt (len .Payload.Attacks) 1}}<h3>Also seen in</h3>
+<ul>{{range .Payload.Attacks}}{{if ne .ID $p.Session}}<li><a href="/payload/{{$p.Payload.SHA256}}?session={{.ID}}">{{.StartedAt.UTC.Format "2006-01-02 15:04"}}</a></li>{{end}}{{end}}</ul>{{end}}
+</nav>{{end}}{{end}}
+
 {{define "ask"}}<h3>Ask AI about {{if .Selected}}this function{{else}}this binary{{end}}</h3>
 {{if .AIEnabled}}<form method="post" action="/payload/{{.Payload.SHA256}}/ask#answer">
 <input type="hidden" name="name" value="{{if .Selected}}{{.Selected.Name}}{{end}}">
+<input type="hidden" name="session" value="{{.Session}}">
+<input type="hidden" name="file" value="{{.File}}">
+<input type="hidden" name="selected_code" id="selected-code" value="{{.SelectedCode}}">
+<input type="hidden" name="selected_lines" id="selected-lines" value="{{.SelectedLines}}">
+{{if .Code}}<div id="selection-bar"{{if not .SelectedCode}} hidden{{end}}>
+<strong>Ask AI about selection</strong> <span id="selection-label">{{if .SelectedLines}}lines {{.SelectedLines}}{{end}}</span>
+<button type="button" id="selection-ask">Ask</button> <button type="button" id="selection-clear">Clear</button>
+<pre id="selection-preview">{{.SelectedCode}}</pre>
+</div>{{end}}
 <textarea name="question" rows="3" maxlength="1000" required placeholder="What does this do?">{{.Question}}</textarea>
 <button>Ask</button> <small>model: {{.Model}}</small>
-</form>{{else}}<p>AI questions are not configured.</p>{{end}}
-<div id="answer">{{if .Error}}<p class="error">{{.Error}}</p>{{end}}{{if .Answer}}<div class="answer">{{.Answer}}</div>{{end}}</div>
+</form>{{if .Code}}<script src="/static/select.js" defer></script>{{end}}{{else}}<p>AI questions are not configured.</p>{{end}}
+<div id="answer">{{if .Error}}<p class="error">{{.Error}}</p>{{end}}{{if .Answer}}{{if .SelectedCode}}<p>About the selection{{if .SelectedLines}} (lines {{.SelectedLines}}){{end}}:</p><blockquote><pre>{{.SelectedCode}}</pre></blockquote>{{end}}<div class="answer">{{.Answer}}</div>{{end}}</div>
 {{end}}

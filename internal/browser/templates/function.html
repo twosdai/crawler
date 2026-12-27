@@ -1,9 +1,10 @@
 {{template "head" .}}
-<p><a href="/payload/{{.Payload.SHA256}}">← {{.Payload.SHA256}}</a></p>
+<p><a href="/payload/{{.Payload.SHA256}}{{if .Session}}?session={{.Session}}{{end}}">← {{.Payload.SHA256}}</a></p>
 <h2>{{.Selected.Name}} <small>{{.Selected.Address}}</small></h2>
 <div class="columns">
+{{template "files" .}}
 <section>
-<pre>{{range .Code}}{{if .URL}}<a href="{{.URL}}">{{.Text}}</a>{{else}}{{.Text}}{{end}}{{end}}</pre>
+{{template "code" .}}
 {{template "ask" .}}
 </section>
 <aside>

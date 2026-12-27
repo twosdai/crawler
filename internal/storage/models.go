@@ -69,6 +69,15 @@ type Function struct {
 	Code    string   `json:"code"`
 }
 
+// SessionSummary is an attack session that captured at least one file.
+type SessionSummary struct {
+	ID        string
+	StartedAt time.Time
+	Protocol  string
+	SourceIP  string
+	FileCount int
+}
+
 type PayloadSummary struct {
 	Payload
 	YARAHits      []string

@@ -59,6 +59,25 @@ func TestPostgresBrowserStorage(t *testing.T) {
 		t.Fatalf("offset page = %d of %d, %v", len(rest), len(payloads), err)
 	}
 
+	session := "session-" + scope
+	defer func() { _, _ = db.ExecContext(ctx, "DELETE FROM attack_ids WHERE id = $1", session) }()
+	if err := store.SaveAttackReport(ctx, AttackReport{
+		Attack:   Attack{ID: session, StartedAt: time.Now().UTC().Truncate(time.Second), Sensor: "s", Region: "r", Protocol: "ssh", DestinationPort: 22, SourceIP: "192.0.2.9"},
+		Payloads: []PayloadDetail{{Payload: Payload{SHA256: sha, SizeBytes: 3, FileType: "elf"}}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	files, err := store.SessionFiles(ctx, session, 10)
+	if err != nil || len(files) != 1 || files[0].SHA256 != sha {
+		t.Fatalf("session files = %+v, %v", files, err)
+	}
+	sessions, err := store.ListSessions(ctx, 1000, 0)
+	if err != nil || !slices.ContainsFunc(sessions, func(v SessionSummary) bool {
+		return v.ID == session && v.FileCount == 1 && v.SourceIP == "192.0.2.9"
+	}) {
+		t.Fatalf("sessions = %+v, %v", sessions, err)
+	}
+
 	ledger := store.TokenLedger(scope)
 	day := time.Now()
 	for _, step := range []struct {

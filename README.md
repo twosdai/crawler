@@ -39,7 +39,9 @@ results from TimescaleDB, not from demo seed data.
   Allow a few seconds for Prometheus scrapes and Promtail file discovery.
 - [Malware browser](http://127.0.0.1:8090): create a Grafana user named `daniel`
   (Administration → Users), then sign in with it. AI questions stay off without
-  an `llm-api-key` systemd credential.
+  an `llm-api-key` systemd credential. **Sessions** groups captured files by
+  attack session; highlight code, or click a line number (shift-click for a
+  range), to ask about just those lines.
 - [Alertmanager](http://127.0.0.1:9093) shows local alert state; no notifications are configured.
 
 The stack publishes only loopback ports, creates no cloud resources, and leaves

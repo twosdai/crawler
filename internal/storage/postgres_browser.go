@@ -59,17 +59,30 @@ func (s *PostgresStore) PayloadFunctions(ctx context.Context, sha string) ([]Fun
 	return functions, rows.Err()
 }
 
-// ListPayloads returns captured payloads, decompiled ones first, newest first.
-func (s *PostgresStore) ListPayloads(ctx context.Context, limit, offset int) ([]PayloadSummary, error) {
-	rows, err := s.db.QueryContext(ctx, `
+const payloadSummaryQuery = `
 		SELECT p.sha256, p.size_bytes, p.file_type, to_json(p.yara_hits), p.decompiled_summary <> '',
 			(SELECT count(*) FROM payload_functions f WHERE f.payload_sha256 = p.sha256),
 			(SELECT max(a.started_at) FROM attack_payloads ap JOIN attack_ids a ON a.id = ap.attack_id
 				WHERE ap.payload_sha256 = p.sha256) AS last_seen
-		FROM payloads p
+		FROM payloads p`
+
+// ListPayloads returns captured payloads, decompiled ones first, newest first.
+func (s *PostgresStore) ListPayloads(ctx context.Context, limit, offset int) ([]PayloadSummary, error) {
+	return s.payloadSummaries(ctx, payloadSummaryQuery+`
 		ORDER BY (p.file_type IN ('elf', 'pe', 'macho', 'java_jar') AND p.decompiled_summary <> '') DESC,
 			last_seen DESC NULLS LAST, p.sha256
 		LIMIT $1 OFFSET $2`, limit, offset)
+}
+
+// SessionFiles returns the files captured in one attack session.
+func (s *PostgresStore) SessionFiles(ctx context.Context, attackID string, limit int) ([]PayloadSummary, error) {
+	return s.payloadSummaries(ctx, payloadSummaryQuery+`
+		JOIN attack_payloads sf ON sf.payload_sha256 = p.sha256 AND sf.attack_id = $1
+		ORDER BY p.file_type, p.sha256 LIMIT $2`, attackID, limit)
+}
+
+func (s *PostgresStore) payloadSummaries(ctx context.Context, query string, args ...any) ([]PayloadSummary, error) {
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list payloads: %w", err)
 	}
@@ -89,6 +102,28 @@ func (s *PostgresStore) ListPayloads(ctx context.Context, limit, offset int) ([]
 		payloads = append(payloads, p)
 	}
 	return payloads, rows.Err()
+}
+
+// ListSessions returns attack sessions that captured files, newest first.
+func (s *PostgresStore) ListSessions(ctx context.Context, limit, offset int) ([]SessionSummary, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT a.id, a.started_at, a.protocol, host(a.src_ip), count(*)
+		FROM attacks a JOIN attack_payloads ap ON ap.attack_id = a.id
+		GROUP BY a.id, a.started_at, a.protocol, a.src_ip
+		ORDER BY a.started_at DESC, a.id LIMIT $1 OFFSET $2`, limit, offset)
+	if err != nil {
+		return nil, fmt.Errorf("list sessions: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var sessions []SessionSummary
+	for rows.Next() {
+		var v SessionSummary
+		if err := rows.Scan(&v.ID, &v.StartedAt, &v.Protocol, &v.SourceIP, &v.FileCount); err != nil {
+			return nil, err
+		}
+		sessions = append(sessions, v)
+	}
+	return sessions, rows.Err()
 }
 
 // PayloadsWithoutFunctions lists native binaries that have no function index.

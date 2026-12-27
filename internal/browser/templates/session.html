@@ -1,0 +1,11 @@
+{{template "head" .}}
+<h2>Session {{.Session}}</h2>
+<table>
+<tr><th>File</th><th>Type</th><th>Bytes</th><th>Functions</th><th>Rule hits</th></tr>
+{{$session := .Session}}{{range .SessionFiles}}<tr><td><a href="/payload/{{.SHA256}}?session={{$session}}">{{.SHA256}}</a></td><td>{{.FileType}}</td><td>{{.SizeBytes}}</td>
+<td>{{if .FunctionCount}}{{.FunctionCount}}{{else if .Decompiled}}text{{else}}metadata only{{end}}</td><td>{{range .YARAHits}}{{.}} {{end}}</td></tr>
+{{else}}<tr><td colspan="5">No files captured.</td></tr>{{end}}
+</table>
+{{if .Transfers}}<h3>File transfers in this session</h3>
+<ul>{{range .Transfers}}<li>{{.OccurredAt.UTC.Format "15:04:05"}} {{.Kind}}: {{.Description}}</li>{{end}}</ul>{{end}}
+{{template "foot" .}}
