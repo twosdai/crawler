@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"io"
 	"log/slog"
 	"os"
@@ -16,6 +17,64 @@ import (
 	"github.com/twosdai/crawler/internal/pipeline"
 	"github.com/twosdai/crawler/internal/storage"
 )
+
+func TestLoadLLMAPIKey(t *testing.T) {
+	for _, tt := range []struct {
+		name, source, env, want string
+		wantErr                 bool
+	}{
+		{name: "systemd credential wins", source: "  file-key\n", env: "env-key", want: "file-key"},
+		{name: "missing file falls back", env: " env-key ", want: "env-key"},
+		{name: "neither configured"},
+		{name: "blank file fails closed", source: " \n", env: "env-key", wantErr: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Setenv("CREDENTIALS_DIRECTORY", dir)
+			t.Setenv("CRAWLER_LLM_API_KEY", tt.env)
+			if tt.source != "" {
+				if err := os.WriteFile(filepath.Join(dir, "llm-api-key"), []byte(tt.source), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got, err := loadLLMAPIKey(); got != tt.want || (err != nil) != tt.wantErr {
+				t.Fatalf("credential result did not match expected source (error: %v)", err)
+			}
+		})
+	}
+}
+
+func TestAIModelFlagPrecedence(t *testing.T) {
+	t.Setenv("CRAWLER_LLM_ENDPOINT", "https://openrouter.ai/api/v1")
+	t.Setenv("CRAWLER_LLM_MODEL", "env/model")
+	t.Setenv("CRAWLER_LLM_API_KEY", "test-key")
+	t.Setenv("CRAWLER_AI_DAILY_TOKEN_BUDGET", "")
+	t.Setenv("CREDENTIALS_DIRECTORY", "")
+	for _, tt := range []struct {
+		name  string
+		args  []string
+		model string
+	}{
+		{name: "env fallback", model: "env/model"},
+		{name: "flag wins", args: []string{"-ai-model=flag/model"}, model: "flag/model"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fs := flag.NewFlagSet("worker", flag.ContinueOnError)
+			var opts options
+			opts.bindModelFlag(fs)
+			if err := fs.Parse(tt.args); err != nil {
+				t.Fatal(err)
+			}
+			p, err := newAIProvider(opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := p.(pipeline.ModelVersioner).ModelVersion(); got != "https://openrouter.ai/api/v1|"+tt.model {
+				t.Fatalf("model version = %q, want model %q", got, tt.model)
+			}
+		})
+	}
+}
 
 func TestRunQueueRequeuesInterruptedJob(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())

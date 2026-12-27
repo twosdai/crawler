@@ -118,7 +118,17 @@ documentation-only public addresses; it is not a deployment inventory.
    checkpoint. Set `crawler_sessionizer_spool_dir` only to override that
    input. Include the forwarded file in the host's log retention policy.
    Set `crawler_worker_artifacts_dir` and `crawler_worker_tty_dir` for
-   optional local inputs. The deployed worker uses the mock AI provider.
+   optional local inputs. The worker uses mock AI by default. To enable
+   remote AI, explicitly set `crawler_worker_mock_ai: false` and supply
+   `crawler_worker_llm_api_key` in the operator vault. The worker role
+   encrypts that key on the worker and loads it as a systemd credential.
+   Override `crawler_worker_llm_endpoint` (default
+   `https://openrouter.ai/api/v1`), `crawler_worker_llm_model` (default
+   `openai/gpt-4o-mini`), and `crawler_worker_ai_daily_token_budget` (default
+   `100000`) as needed. Choose a model supporting JSON object output and
+   confirm the provider is approved to receive trimmed attack telemetry
+   before opting in. The token budget is per running worker, not an
+   account-wide billing limit.
    Prometheus scrapes sessionizer, worker and shipper via WireGuard on ports
    9102, 9103 and 9104 respectively.
 

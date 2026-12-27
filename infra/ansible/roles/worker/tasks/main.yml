@@ -19,6 +19,14 @@
         dest: /usr/local/sbin/crawler-analysis-sandbox
         mode: '0700'
 
+- name: Provision the opt-in remote AI credential
+  ansible.builtin.include_tasks: llm-credential.yml
+  vars:
+    ansible_pipelining: true
+  when:
+    - not crawler_worker_mock_ai | bool
+    - "'worker' in (crawler_go_binaries | default({})).get(arch, {})"
+
 - name: Provision the Go replay and analysis worker
   ansible.builtin.include_role:
     name: common
@@ -29,8 +37,16 @@
     common_app_supplementary_groups: [docker]
     common_app_shared_tmp: true
     common_app_artifact_credentials: "{{ crawler_artifacts_s3_enabled }}"
+    common_app_llm_credential: "{{ not crawler_worker_mock_ai | bool }}"
+    common_app_credential_changed: "{{ worker_llm_credential_copy.changed | default(false) }}"
+    common_app_extra_environment: "{{ '' if crawler_worker_mock_ai | bool else common_worker_llm_environment }}"
+    common_worker_llm_environment: |
+      CRAWLER_LLM_ENDPOINT={{ crawler_worker_llm_endpoint }}
+      CRAWLER_LLM_MODEL={{ crawler_worker_llm_model }}
+      CRAWLER_AI_DAILY_TOKEN_BUDGET={{ crawler_worker_ai_daily_token_budget }}
     common_app_args: >-
-      {{ ['-once=false', '-sandbox', '-mock-ai', '-metrics-addr=' ~ wg_ip ~ ':9103'] + common_worker_input_args
+      {{ ['-once=false', '-sandbox'] + (['-mock-ai'] if crawler_worker_mock_ai | bool else [])
+         + ['-metrics-addr=' ~ wg_ip ~ ':9103'] + common_worker_input_args
          + (crawler_artifacts_s3_args if crawler_artifacts_s3_enabled else []) }}
     common_app_read_only_paths: "{{ common_worker_input_paths }}"
     common_worker_input_args: >-
