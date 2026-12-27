@@ -20,7 +20,8 @@ func readConfig(t *testing.T, name string) []byte {
 
 func TestObservabilityConfigs(t *testing.T) {
 	for _, name := range []string{
-		"prometheus.yml", "alertmanager.yml", "loki.yml", "promtail.yml",
+		"prometheus.yml", "prometheus.compose.yml", "alertmanager.yml", "loki.yml", "promtail.yml",
+		"targets/crawler-sessionizer.yml",
 		"grafana/provisioning/datasources/datasources.yml",
 		"grafana/provisioning/dashboards/dashboards.yml",
 	} {
@@ -58,9 +59,18 @@ func TestProvisionedDashboards(t *testing.T) {
 }
 
 func TestComposePublishLoopbackOnly(t *testing.T) {
+	for _, name := range []string{"docker-compose.yml", "../docker-compose.yml"} {
+		t.Run(name, func(t *testing.T) {
+			checkLoopbackPorts(t, readConfig(t, name))
+		})
+	}
+}
+
+func checkLoopbackPorts(t *testing.T, config []byte) {
+	t.Helper()
 	var ports, inPorts int
 	loopback := regexp.MustCompile(`^-\s+"127\.0\.0\.1:[0-9]+:[0-9]+"$`)
-	for _, line := range strings.Split(string(readConfig(t, "docker-compose.yml")), "\n") {
+	for _, line := range strings.Split(string(config), "\n") {
 		value := strings.TrimSpace(line)
 		if value == "" || strings.HasPrefix(value, "#") {
 			continue

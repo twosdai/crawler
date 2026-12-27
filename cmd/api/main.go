@@ -22,24 +22,48 @@ import (
 
 type listenerConfig struct {
 	addr, certFile, keyFile string
+	databaseURL             string
+	seedDemo                bool
 }
 
 func main() {
-	logger := observability.NewLogger(os.Stdout)
+	logger := observability.NewServiceLogger(os.Stdout, "crawler-api", observability.ParseLogLevel(os.Getenv("LOG_LEVEL")))
 	listener, cfg, err := loadConfig(os.Getenv)
 	if err != nil {
 		logger.Error("invalid API configuration", "error", err)
 		os.Exit(1)
 	}
 	cfg.Logger = logger
+	cfg.Metrics = observability.NewRegistry()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if listener.databaseURL != "" {
+		startup, cancel := context.WithTimeout(ctx, 15*time.Second)
+		db, err := storage.OpenPostgres(startup, listener.databaseURL)
+		if err != nil {
+			cancel()
+			logger.Error("starting API database", "error", err)
+			os.Exit(1)
+		}
+		defer func() { _ = db.Close() }()
+		store := storage.NewPostgresStore(db)
+		if listener.seedDemo {
+			err = store.SeedDemo(startup)
+		}
+		cancel()
+		if err != nil {
+			_ = db.Close()
+			logger.Error("seeding API demo data", "error", err)
+			os.Exit(1)
+		}
+		cfg.Store = store
+	}
 	server := &http.Server{
 		Addr:              listener.addr,
 		Handler:           api.NewHandlerWithConfig(cfg),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	logger.Info("starting API", "addr", server.Addr)
 	if err := serve(ctx, server, listener); err != nil {
 		logger.Error("API stopped", "error", err)
@@ -78,6 +102,7 @@ func loadConfig(getenv func(string) string) (listenerConfig, api.Config, error) 
 	var cfg api.Config
 	listener := listenerConfig{
 		addr: getenv("API_ADDR"), certFile: getenv("API_TLS_CERT_FILE"), keyFile: getenv("API_TLS_KEY_FILE"),
+		databaseURL: getenv("DATABASE_URL"),
 	}
 	if listener.addr == "" {
 		listener.addr = "127.0.0.1:8080"
@@ -91,7 +116,7 @@ func loadConfig(getenv func(string) string) (listenerConfig, api.Config, error) 
 	if (listener.certFile == "") != (listener.keyFile == "") {
 		return listener, cfg, errors.New("API_TLS_CERT_FILE and API_TLS_KEY_FILE must be set together")
 	}
-	seed := local
+	seed := local && listener.databaseURL == ""
 	if value := getenv("API_SEED_DEMO"); value != "" {
 		seed, err = strconv.ParseBool(value)
 		if err != nil {
@@ -104,7 +129,8 @@ func loadConfig(getenv func(string) string) (listenerConfig, api.Config, error) 
 	if !local && listener.certFile == "" && getenv("API_ALLOW_INSECURE_REMOTE") != "true" {
 		return listener, cfg, errors.New("refusing plaintext HTTP on a non-loopback address: set API_TLS_CERT_FILE and API_TLS_KEY_FILE or explicitly set API_ALLOW_INSECURE_REMOTE=true")
 	}
-	if seed {
+	listener.seedDemo = seed
+	if seed && listener.databaseURL == "" {
 		cfg.Store = storage.NewSampleMemoryStore()
 	}
 	if value := getenv("API_RATE_LIMIT_RPM"); value != "" {

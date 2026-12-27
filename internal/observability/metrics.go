@@ -1,7 +1,10 @@
 package observability
 
 import (
+	"errors"
 	"fmt"
+	"log/slog"
+	"net"
 	"net/http"
 	"slices"
 	"strconv"
@@ -187,6 +190,10 @@ func (r *Registry) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
 	_, _ = fmt.Fprint(w, r.exposition())
 }
 
+func (r *Registry) Handler() http.Handler {
+	return r
+}
+
 func (r *Registry) exposition() string {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -256,15 +263,39 @@ func (r *Registry) writeHistograms(out *strings.Builder, m metric) {
 }
 
 func NewMetricsServer(addr string, reg *Registry) *http.Server {
+	return newMetricsServer(addr, reg, nil)
+}
+
+func newMetricsServer(addr string, reg *Registry, logger *slog.Logger) *http.Server {
 	if reg == nil {
 		reg = NewRegistry()
 	}
 	mux := http.NewServeMux()
-	mux.Handle("GET /metrics", reg)
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+	mux.Handle("GET /metrics", HTTPMiddleware(logger, reg, "/metrics")(reg.Handler()))
+	mux.Handle("GET /healthz", HTTPMiddleware(logger, reg, "/healthz")(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		reg.RecordHealthCheck()
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		_, _ = fmt.Fprint(w, "ok\n")
-	})
+	})))
 	return &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+}
+
+func StartMetricsServer(addr string, reg *Registry, logger *slog.Logger) (func(), error) {
+	if addr == "" {
+		return func() {}, nil
+	}
+	if logger == nil {
+		logger = slog.Default()
+	}
+	listener, err := net.Listen("tcp", addr)
+	if err != nil {
+		return nil, err
+	}
+	server := newMetricsServer(addr, reg, logger)
+	go func() {
+		if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			logger.Error("metrics server stopped", "error", err)
+		}
+	}()
+	return func() { _ = server.Close() }, nil
 }

@@ -23,6 +23,9 @@ scrape_configs:
   - job_name: crawler-shipper
     file_sd_configs:
       - files: ["/etc/prometheus/targets/crawler-shipper*.yml"]
+  - job_name: crawler-sessionizer
+    file_sd_configs:
+      - files: ["/etc/prometheus/targets/crawler-sessionizer*.yml"]
   - job_name: node-exporter
     file_sd_configs:
       - files: ["/etc/prometheus/targets/node-exporter*.yml"]

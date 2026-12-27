@@ -24,6 +24,7 @@ type AnalysisJob struct {
 	JobID       string        `json:"job_id"`
 	SessionID   string        `json:"session_id"`
 	SensorID    string        `json:"sensor_id,omitempty"`
+	Region      string        `json:"region,omitempty"`
 	Trigger     JobTrigger    `json:"trigger"`
 	EnqueuedAt  time.Time     `json:"enqueued_at"`
 	Events      []CowrieEvent `json:"events"`
@@ -77,6 +78,7 @@ func (q *MemoryJobQueue) Len() int {
 
 // SessionizerConfig controls when the Sessionizer emits AnalysisJobs.
 type SessionizerConfig struct {
+	Region string
 	// EmitOnPayload emits an early job as soon as a new payload SHA-256 is seen in a session.
 	EmitOnPayload bool
 }
@@ -238,6 +240,7 @@ func (s *Sessionizer) buildJobLocked(st *sessionState, trigger JobTrigger) Analy
 		JobID:       fmt.Sprintf("job-%06d-%s", s.seq, st.sessionID),
 		SessionID:   st.sessionID,
 		SensorID:    st.sensorID,
+		Region:      s.cfg.Region,
 		Trigger:     trigger,
 		EnqueuedAt:  s.now(),
 		Events:      eventsCopy,

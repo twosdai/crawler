@@ -19,6 +19,7 @@ type Config struct {
 	RateLimitRPM int
 	Now          func() time.Time
 	Logger       *slog.Logger
+	Metrics      *observability.Registry
 }
 
 func NewHandler() http.Handler {
@@ -35,25 +36,31 @@ func NewHandlerWithConfig(cfg Config) http.Handler {
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
 	}
+	reg := cfg.Metrics
+	if reg == nil {
+		reg = observability.NewRegistry()
+	}
 	mux := http.NewServeMux()
-	metrics := &observability.Registry{}
 	h := queryHandler{store: cfg.Store, logger: cfg.Logger}
 	auth := newAuthorizer(cfg)
+	handle := func(route string, handler http.Handler) {
+		mux.Handle("GET "+route, observability.HTTPMiddleware(cfg.Logger, reg, route)(handler))
+	}
 
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
-		metrics.RecordHealthCheck()
+	handle("/healthz", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		reg.RecordHealthCheck()
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		_, _ = w.Write([]byte("ok\n"))
-	})
-	mux.Handle("GET /metrics", metrics)
-	mux.HandleFunc("GET /openapi.yaml", func(w http.ResponseWriter, _ *http.Request) {
+	}))
+	handle("/metrics", reg.Handler())
+	handle("/openapi.yaml", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/yaml")
 		_, _ = w.Write(openAPI)
-	})
-	mux.HandleFunc("GET /v1/attacks", auth.requireRead(h.attacks))
-	mux.HandleFunc("GET /v1/attacks/{id}/timeline", auth.requireRead(h.timeline))
-	mux.HandleFunc("GET /v1/attacks/{id}/analysis", auth.requireRead(h.analysis))
-	mux.HandleFunc("GET /v1/payloads/{sha256}", auth.requireRead(h.payload))
-	mux.HandleFunc("GET /v1/trends", auth.requireRead(h.trends))
+	}))
+	handle("/v1/attacks", http.HandlerFunc(auth.requireRead(h.attacks)))
+	handle("/v1/attacks/{id}/timeline", http.HandlerFunc(auth.requireRead(h.timeline)))
+	handle("/v1/attacks/{id}/analysis", http.HandlerFunc(auth.requireRead(h.analysis)))
+	handle("/v1/payloads/{sha256}", http.HandlerFunc(auth.requireRead(h.payload)))
+	handle("/v1/trends", http.HandlerFunc(auth.requireRead(h.trends)))
 	return mux
 }

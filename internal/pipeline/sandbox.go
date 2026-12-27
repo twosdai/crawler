@@ -334,6 +334,10 @@ var defaultTriageRules = []triageRule{
 
 // Analyze inspects a payload deterministically and delegates binary decompilation to Sandbox when configured.
 func (a *StaticAnalyzer) Analyze(ctx context.Context, filename string, data []byte) (StaticAnalysisResult, error) {
+	return a.analyze(ctx, filename, data, nil)
+}
+
+func (a *StaticAnalyzer) analyze(ctx context.Context, filename string, data []byte, observe func(string, time.Duration, error)) (StaticAnalysisResult, error) {
 	if err := ctx.Err(); err != nil {
 		return StaticAnalysisResult{}, err
 	}
@@ -363,17 +367,29 @@ func (a *StaticAnalyzer) Analyze(ctx context.Context, filename string, data []by
 	corpus.WriteByte('\n')
 
 	if isScriptFormat(format) {
+		started := time.Now()
 		deob := DeobfuscateScript(string(data))
 		res.DecompiledCode = deob.Deobfuscated
 		res.DeobfuscationLayers = deob.LayersDecoded
 		res.DecompilerUsed = "script-deobfuscator"
+		if observe != nil {
+			observe(res.DecompilerUsed, time.Since(started), nil)
+		}
 		corpus.WriteString(deob.Original)
 		corpus.WriteByte('\n')
 		corpus.WriteString(deob.Deobfuscated)
 		corpus.WriteByte('\n')
 	} else if isBinaryDecompilable(format) {
 		if a.Sandbox != nil {
+			started := time.Now()
 			sbRes, err := a.Sandbox.Decompile(ctx, format, filename, data)
+			if observe != nil {
+				tool := sbRes.Tool
+				if tool == "" {
+					tool = "sandbox"
+				}
+				observe(tool, time.Since(started), err)
+			}
 			if err != nil {
 				res.Warnings = append(res.Warnings, fmt.Sprintf("sandbox decompilation failed: %v", err))
 			} else {

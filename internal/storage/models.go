@@ -100,3 +100,14 @@ type Store interface {
 	GetPayload(context.Context, string) (*PayloadDetail, error)
 	GetTrends(context.Context, TrendsFilter) (*TrendsReport, error)
 }
+
+type AttackReport struct {
+	Attack   Attack
+	Timeline []TimelineEvent
+	Analysis *AttackAnalysis
+	Payloads []PayloadDetail
+}
+
+type Writer interface {
+	SaveAttackReport(context.Context, AttackReport) error
+}

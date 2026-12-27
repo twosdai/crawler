@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/twosdai/crawler/internal/observability"
 )
 
 func TestOrchestratorEndToEndWithFixturesAndDedup(t *testing.T) {
@@ -39,6 +41,7 @@ func TestOrchestratorEndToEndWithFixturesAndDedup(t *testing.T) {
 		t.Fatalf("NewOrchestrator: %v", err)
 	}
 	orch.Artifacts = DirArtifactLoader{Dir: filepath.Join("testdata", "artifacts")}
+	orch.Metrics = observability.NewRegistry()
 
 	// First session: full replay, static deobfuscation, and AI analysis.
 	r1, err := orch.ProcessJob(ctx, jobs[0])
@@ -71,6 +74,18 @@ func TestOrchestratorEndToEndWithFixturesAndDedup(t *testing.T) {
 	}
 	if orch.Stats.PayloadCacheHits.Load() != 1 {
 		t.Errorf("expected 1 payload cache hit, got %d", orch.Stats.PayloadCacheHits.Load())
+	}
+	metrics := httptest.NewRecorder()
+	orch.Metrics.ServeHTTP(metrics, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	for _, want := range []string{
+		`crawler_dedup_lookups_total{result="hit"} 2`,
+		`crawler_dedup_lookups_total{result="miss"} 2`,
+		"crawler_decompilation_duration_seconds_count 1",
+		"crawler_llm_request_duration_seconds_count 1",
+	} {
+		if !strings.Contains(metrics.Body.String(), want) {
+			t.Errorf("metrics missing %q", want)
+		}
 	}
 
 	// Third session: same commands but a different payload SHA-256 -> must NOT reuse stale AI verdict.

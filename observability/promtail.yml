@@ -24,7 +24,7 @@ scrape_configs:
             timestamp: time
       - regex:
           source: filename
-          expression: '/(?P<file_service>crawler-(api|worker|shipper))\.jsonl$'
+          expression: '/(?P<file_service>crawler-(api|worker|shipper|sessionizer))\.jsonl$'
       - template:
           source: service
           template: '{{ if .Value }}{{ .Value }}{{ else }}{{ .file_service }}{{ end }}'
@@ -43,7 +43,7 @@ scrape_configs:
         job: systemd
     relabel_configs:
       - source_labels: [__journal__systemd_unit]
-        regex: '(crawler-(api|worker|shipper)|docker|wg-quick@.*|ansible.*)\.service'
+        regex: '(crawler-(api|worker|shipper|sessionizer)|docker|wg-quick@.*|ansible.*)\.service'
         action: keep
       - source_labels: [__journal__systemd_unit]
         target_label: unit

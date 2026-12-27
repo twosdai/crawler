@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/twosdai/crawler/internal/observability"
 	"github.com/twosdai/crawler/internal/storage"
 )
 
@@ -35,6 +36,26 @@ func TestHandler(t *testing.T) {
 				t.Fatalf("got status %d and body %q; want status %d and body ending in %q", rec.Code, rec.Body.String(), tt.status, tt.body)
 			}
 		})
+	}
+}
+
+func TestMetricsUseSharedRegistryAndRoutePatterns(t *testing.T) {
+	reg := observability.NewRegistry()
+	reg.RecordHealthCheck()
+	handler := NewHandlerWithConfig(Config{Metrics: reg})
+	get(handler, "/healthz", "", "")
+	get(handler, "/v1/attacks/arbitrary-id/timeline", "", "")
+	body := get(handler, "/metrics", "", "").Body.String()
+	for _, want := range []string{
+		"crawler_health_checks_total 2\n",
+		`crawler_http_requests_total{method="GET",route="/v1/attacks/{id}/timeline",status="401"} 1`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("metrics missing %q", want)
+		}
+	}
+	if strings.Contains(body, "arbitrary-id") {
+		t.Error("metrics include a raw attack ID")
 	}
 }
 

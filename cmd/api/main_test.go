@@ -87,6 +87,19 @@ func TestListenerConfig(t *testing.T) {
 	}
 }
 
+func TestDatabaseConfig(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		seed  bool
+	}{{}, {"false", false}, {"true", true}} {
+		env := map[string]string{"DATABASE_URL": "postgres://localhost/crawler", "API_SEED_DEMO": tc.value}
+		listener, cfg, err := loadConfig(func(key string) string { return env[key] })
+		if err != nil || listener.databaseURL != env["DATABASE_URL"] || listener.seedDemo != tc.seed || cfg.Store != nil {
+			t.Fatalf("database config with API_SEED_DEMO=%q: seed=%v store=%T err=%v", tc.value, listener.seedDemo, cfg.Store, err)
+		}
+	}
+}
+
 func TestServeTLSDoesNotFallBackToHTTP(t *testing.T) {
 	dir := t.TempDir()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
