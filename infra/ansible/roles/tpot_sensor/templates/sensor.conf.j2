@@ -25,5 +25,7 @@ output {
     url => "http://{{ crawler_hive_wg_ip }}:64305/"
     http_method => "post"
     format => "json"
+    pool_max => 1
+    pool_max_per_route => 1
   }
 }
