@@ -16,6 +16,11 @@ input {
     type => "Dionaea"
   }
   file {
+    path => ["/data/heralding/log/log_session.json"]
+    codec => json
+    type => "Heralding"
+  }
+  file {
     path => ["/data/ddospot/log/dnspot.log", "/data/ddospot/log/ntpot.log", "/data/ddospot/log/ssdpot.log"]
     codec => json
     type => "Ddospot"
@@ -29,6 +34,10 @@ input {
 {% endif %}
 }
 filter {
+  if [type] == "Heralding" {
+    if "_jsonparsefailure" in [tags] { drop {} }
+    mutate { remove_field => ["auth_attempts"] }
+  }
   mutate {
     replace => {
       "sensor" => "{{ inventory_hostname }}"

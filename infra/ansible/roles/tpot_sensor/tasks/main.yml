@@ -38,6 +38,7 @@
     - dionaea/roots/tftp
     - dionaea/roots/www
     - dionaea/roots/upnp
+    - heralding/log
     - ddospot/log
     - ddospot/bl
     - ddospot/db

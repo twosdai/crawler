@@ -38,6 +38,7 @@ services:
       - {{ crawler_tpot_root }}/elasticpot/log:/opt/elasticpot/log
 {% set honeypots = [
   ('dionaea', 'tcp', [('80', '81'), ('443', '443'), ('445', '445'), ('1433', '1433'), ('3306', '3306')]),
+  ('heralding', 'tcp', [('5900', '5900')]),
   ('ddospot', 'udp', [('53', '53'), ('123', '123'), ('1900', '1900')]),
   ('conpot', 'udp', [('161', '161')])
 ] %}
@@ -59,7 +60,9 @@ services:
       - "{{ public_ip }}:{{ external }}:{{ internal }}/{{ protocol }}"
 {% endfor %}
 {% endif %}
-{% if name == 'conpot' %}
+{% if name == 'heralding' %}
+    tmpfs: ["/tmp/heralding:uid=2000,gid=2000"]
+{% elif name == 'conpot' %}
     environment:
       CONPOT_CONFIG: /etc/conpot/conpot.cfg
       CONPOT_JSON_LOG: /var/log/conpot/conpot_IEC104.json
@@ -72,6 +75,8 @@ services:
 {% if name == 'dionaea' %}
       - {{ crawler_tpot_root }}/dionaea:/opt/dionaea/var/dionaea
       - {{ crawler_tpot_root }}/dionaea/log:/opt/dionaea/var/log
+{% elif name == 'heralding' %}
+      - {{ crawler_tpot_root }}/heralding/log:/var/log/heralding
 {% elif name == 'ddospot' %}
       - {{ crawler_tpot_root }}/ddospot/log:/opt/ddospot/ddospot/logs
       - {{ crawler_tpot_root }}/ddospot/bl:/opt/ddospot/ddospot/bl

@@ -37,10 +37,24 @@ filter {
     } else if [path] == "/data/ddospot/log/ssdpot.log" {
       mutate { replace => { "dest_port" => "1900" } }
     }
+  } else if [type] == "Heralding" {
+    date {
+      match => ["timestamp", "yyyy-MM-dd HH:mm:ss.SSSSSS"]
+      timezone => "UTC"
+    }
+    mutate {
+      rename => {
+        "source_ip" => "src_ip"
+        "source_port" => "src_port"
+        "destination_ip" => "dest_ip"
+        "destination_port" => "dest_port"
+        "protocol" => "proto"
+      }
+    }
   } else if [type] in ["Dionaea", "ConPot"] {
     date { match => ["timestamp", "ISO8601"] }
   }
-  if [type] in ["Cowrie", "ElasticPot", "Dionaea", "Ddospot", "ConPot"] {
+  if [type] in ["Cowrie", "ElasticPot", "Dionaea", "Ddospot", "ConPot", "Heralding"] {
     if [type] in ["Dionaea", "Ddospot", "ConPot"] and "_jsonparsefailure" in [tags] { drop {} }
     if [type] == "Dionaea" {
       mutate { gsub => ["src_ip", "^::ffff:", ""] }
