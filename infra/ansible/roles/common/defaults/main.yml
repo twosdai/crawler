@@ -1,0 +1,2 @@
+---
+common_dashboard_vpn_peers: "{{ dashboard_vpn_peers | default([]) }}"
