@@ -1,8 +1,8 @@
 locals {
   core = {
-    hive     = { server_type = "cax41", arch = "arm64", backups = true, wg_ip = cidrhost(var.wireguard_cidr, 2), private_ip = cidrhost(var.core_subnet_cidr, 10) }
-    platform = { server_type = "cax31", arch = "arm64", backups = true, wg_ip = cidrhost(var.wireguard_cidr, 3), private_ip = cidrhost(var.core_subnet_cidr, 20) }
-    worker   = { server_type = "cx43", arch = "amd64", backups = false, wg_ip = cidrhost(var.wireguard_cidr, 4), private_ip = cidrhost(var.core_subnet_cidr, 30) }
+    hive     = { server_type = "cpx62", arch = "amd64", backups = true, wg_ip = cidrhost(var.wireguard_cidr, 2), private_ip = cidrhost(var.core_subnet_cidr, 10) }
+    platform = { server_type = "cpx42", arch = "amd64", backups = true, wg_ip = cidrhost(var.wireguard_cidr, 3), private_ip = cidrhost(var.core_subnet_cidr, 20) }
+    worker   = { server_type = "cpx42", arch = "amd64", backups = false, wg_ip = cidrhost(var.wireguard_cidr, 4), private_ip = cidrhost(var.core_subnet_cidr, 30) }
   }
 
   sensor_ingress_enabled = {

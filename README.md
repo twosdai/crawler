@@ -44,7 +44,7 @@ The stack publishes only loopback ports, creates no cloud resources, and leaves
 
 ## Infrastructure defaults
 
-The OpenTofu scaffold models Option B: distributed sensors across multiple Hetzner Cloud locations, using Arm64 where available and supported by the workloads. It creates no cloud resources. Future deployments must block all public sensor ingress by default (`enable_sensor_ingress = false`). After verifying the private setup and controls, enable public access to the designated sensor listeners explicitly with `enable_sensor_ingress = true`; this setting must not expose administrative or observability endpoints.
+The OpenTofu scaffold models Option B: an AMD64 fleet with distributed sensors across multiple Hetzner Cloud locations. It creates no cloud resources. Future deployments must block all public sensor ingress by default (`enable_sensor_ingress = false`). After verifying the private setup and controls, enable public access to the designated sensor listeners explicitly with `enable_sensor_ingress = true`; this setting must not expose administrative or observability endpoints.
 
 ## Development and CI
 

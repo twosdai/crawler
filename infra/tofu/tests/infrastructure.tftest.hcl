@@ -21,22 +21,23 @@ run "option_b_default_is_closed" {
 
   assert {
     condition = tomap({ for name, host in output.sensors : name => "${host.location}/${host.server_type}/${host.arch}" }) == tomap({
-      eu-fsn1 = "fsn1/cax21/arm64"
-      eu-hel1 = "hel1/cax21/arm64"
+      eu-fsn1 = "fsn1/cpx32/amd64"
+      eu-hel1 = "hel1/cpx32/amd64"
       us-ash  = "ash/cpx31/amd64"
       us-hil  = "hil/cpx31/amd64"
-      ap-sin  = "sin/cpx31/amd64"
+      ap-sin  = "sin/cpx32/amd64"
     })
-    error_message = "Option B must have two EU Arm sensors and three non-EU x86 sensors."
+    error_message = "Option B must have the five approved AMD64 sensors in their planned locations."
   }
 
   assert {
     condition = (
-      hcloud_server.hive.server_type == "cax41" && hcloud_server.hive.backups &&
-      hcloud_server.platform.server_type == "cax31" && hcloud_server.platform.backups &&
-      hcloud_server.worker.server_type == "cx43" && !hcloud_server.worker.backups
+      hcloud_server.hive.server_type == "cpx62" && hcloud_server.hive.backups &&
+      hcloud_server.platform.server_type == "cpx42" && hcloud_server.platform.backups &&
+      hcloud_server.worker.server_type == "cpx42" && !hcloud_server.worker.backups &&
+      alltrue([for host in output.core_hosts : host.location == "fsn1" && host.arch == "amd64"])
     )
-    error_message = "Core hosts must have the planned sizes and backup policy."
+    error_message = "Core hosts must be AMD64 in fsn1, with the planned sizes and backup policy."
   }
 
   assert {
