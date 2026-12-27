@@ -68,7 +68,24 @@ type rawCowrieEvent struct {
 	SHASum    string      `json:"shasum,omitempty"`
 	TTYLog    string      `json:"ttylog,omitempty"`
 	Duration  flexFloat64 `json:"duration,omitempty"`
-	Message   string      `json:"message,omitempty"`
+	Message   flexMessage `json:"message,omitempty"`
+}
+
+type flexMessage string
+
+func (m *flexMessage) UnmarshalJSON(data []byte) error {
+	var message string
+	if len(data) > 0 && data[0] == '[' {
+		var lines []string
+		if err := json.Unmarshal(data, &lines); err != nil {
+			return fmt.Errorf("invalid cowrie message array: %w", err)
+		}
+		message = strings.Join(lines, "\n")
+	} else if err := json.Unmarshal(data, &message); err != nil {
+		return fmt.Errorf("invalid cowrie message: %w", err)
+	}
+	*m = flexMessage(message)
+	return nil
 }
 
 type flexFloat64 float64
@@ -156,7 +173,7 @@ func ParseCowrieJSONL(r io.Reader) ([]CowrieEvent, error) {
 			SHASum:    strings.ToLower(strings.TrimSpace(raw.SHASum)),
 			TTYLog:    raw.TTYLog,
 			Duration:  float64(raw.Duration),
-			Message:   raw.Message,
+			Message:   string(raw.Message),
 		})
 	}
 	if err := scanner.Err(); err != nil {
