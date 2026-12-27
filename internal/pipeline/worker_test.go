@@ -9,9 +9,75 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/twosdai/crawler/internal/observability"
 )
+
+func TestOrchestratorGatesConfiguredAI(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		activity   CowrieEvent
+		payloadSHA string
+		wantCalls  int64
+	}{
+		{name: "connect only"},
+		{name: "failed login", activity: CowrieEvent{EventID: EventLoginFailed}},
+		{name: "blank command", activity: CowrieEvent{EventID: EventCommandInput, Input: " "}},
+		{name: "successful login", activity: CowrieEvent{EventID: EventLoginSuccess}, wantCalls: 1},
+		{name: "command", activity: CowrieEvent{EventID: EventCommandInput, Input: "id"}, wantCalls: 1},
+		{name: "download without hash", activity: CowrieEvent{EventID: EventSessionFileDownload}, wantCalls: 1},
+		{name: "upload without hash", activity: CowrieEvent{EventID: EventSessionFileUpload}, wantCalls: 1},
+		{name: "linked payload without local bytes", payloadSHA: strings.Repeat("a", 64), wantCalls: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			configured := &MockAIProvider{Response: &AIAnalysisResult{
+				Provider: "openai-compatible", Narrative: "Remote analysis",
+				Intent: "test", SophisticationScore: 1,
+			}}
+			orch, err := NewOrchestrator(nil, nil, configured, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			job := AnalysisJob{SessionID: "test-session", Events: []CowrieEvent{{
+				EventID: EventSessionConnect, Timestamp: time.Now().UTC(), SrcIP: "192.0.2.1", DstPort: 22, Protocol: "ssh",
+			}}}
+			if tc.activity.EventID != "" {
+				job.Events = append(job.Events, tc.activity)
+			}
+			if tc.payloadSHA != "" {
+				job.PayloadSHAs = []string{tc.payloadSHA}
+			}
+			report, err := orch.ProcessJob(context.Background(), job)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := configured.Calls(); got != tc.wantCalls {
+				t.Fatalf("configured provider calls = %d, want %d", got, tc.wantCalls)
+			}
+			if report.AIAnalysis == nil {
+				t.Fatal("missing analysis")
+			}
+			wantProvider := "openai-compatible"
+			if tc.wantCalls == 0 {
+				wantProvider = "mock"
+				if report.AIAnalysis.PromptTokens != 0 || report.AIAnalysis.CompletionTokens != 0 {
+					t.Fatal("local analysis reported nonzero token usage")
+				}
+			}
+			if report.AIAnalysis.Provider != wantProvider {
+				t.Errorf("provider = %q, want %q", report.AIAnalysis.Provider, wantProvider)
+			}
+			record, err := ToAttackReport(report, job, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if record.Analysis == nil || record.Analysis.Narrative != report.AIAnalysis.Narrative {
+				t.Fatal("analysis narrative not carried into the storage report")
+			}
+		})
+	}
+}
 
 func TestOrchestratorEndToEndWithFixturesAndDedup(t *testing.T) {
 	ctx := context.Background()

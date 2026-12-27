@@ -331,13 +331,19 @@ func (o *Orchestrator) ProcessJob(ctx context.Context, job AnalysisJob) (Pipelin
 	}
 
 	// 6. Run AI analysis stage and cache result for future dedup hits.
+	useConfiguredAI := len(timeline.Commands) > 0 || len(timeline.DroppedFiles) > 0 || len(payloadSHAs) > 0 ||
+		slices.ContainsFunc(timeline.Credentials, func(attempt CredentialAttempt) bool { return attempt.Success })
+	ai := o.AI
+	if !useConfiguredAI {
+		ai = &MockAIProvider{}
+	}
 	started := time.Now()
-	aiRes, err := o.AI.AnalyzeAttack(ctx, AIAnalysisRequest{
+	aiRes, err := ai.AnalyzeAttack(ctx, AIAnalysisRequest{
 		Timeline: timeline,
 		Payloads: payloadResults,
 		IOCs:     mergedIOCs,
 	})
-	if o.Metrics != nil {
+	if o.Metrics != nil && useConfiguredAI {
 		provider := aiRes.Provider
 		if provider == "" {
 			provider = "unknown"
