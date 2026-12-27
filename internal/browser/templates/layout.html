@@ -18,13 +18,19 @@ input, textarea, button { font: inherit; background: #0b0d10; color: inherit; bo
 textarea { width: 100%; box-sizing: border-box; }
 .columns { display: flex; gap: 20px; align-items: flex-start; }
 .columns > section { flex: 1; min-width: 0; }
-.columns > aside { width: 260px; overflow-wrap: anywhere; }
+.columns > aside { width: 380px; flex-shrink: 0; position: sticky; top: 12px; max-height: calc(100vh - 24px); overflow: auto; overflow-wrap: anywhere; }
 .columns > nav { width: 220px; overflow-wrap: anywhere; }
 .columns > nav ul { list-style: none; padding: 0; }
 .current { font-weight: bold; }
 .line::before { content: attr(data-line); display: inline-block; width: 4em; padding-right: 1em; text-align: right; color: #66707c; cursor: pointer; user-select: none; }
-#selection-bar { position: fixed; bottom: 12px; left: 24px; right: 24px; background: #22303f; padding: 8px 12px; border-radius: 6px; box-shadow: 0 0 12px #000; }
-body:has(#selection-bar:not([hidden])) { padding-bottom: 14em; }
+summary { cursor: pointer; font-weight: bold; font-size: 1.15em; }
+#selection-bar { background: #22303f; padding: 8px 12px; margin-bottom: 8px; border-radius: 6px; }
+#selection-menu { position: absolute; z-index: 1; }
+#selection-menu button { display: block; background: #22303f; cursor: pointer; }
+#selection-menu ul { list-style: none; margin: 2px 0 0; padding: 4px; background: #22303f; border: 1px solid #3a4350; border-radius: 6px; box-shadow: 0 4px 12px #000; }
+#selection-menu ul button { width: 100%; text-align: left; border: 0; }
+#selection-menu ul button:hover, #selection-menu ul button:focus { background: #33465c; }
+@media (max-width: 1000px) { .columns { flex-direction: column; align-items: stretch; } .columns > aside, .columns > nav { width: auto; position: static; max-height: none; } }
 #selection-preview { max-height: 6em; }
 </style>
 </head>
@@ -39,7 +45,15 @@ body:has(#selection-bar:not([hidden])) { padding-bottom: 14em; }
 {{end}}
 
 {{define "code"}}<pre id="code">{{range .Code}}<span class="line" data-line="{{.Number}}">{{range .Segments}}{{if .URL}}<a href="{{.URL}}">{{.Text}}</a>{{else}}{{.Text}}{{end}}{{end}}
-</span>{{end}}</pre>{{end}}
+</span>{{end}}</pre>
+{{if .AIEnabled}}<div id="selection-menu" hidden>
+<button type="button" id="selection-toggle" aria-haspopup="true" aria-expanded="false">AI Actions ▾</button>
+<ul id="selection-actions" hidden>
+<li><button type="button" id="selection-explain">Explain how this works</button></li>
+<li><button type="button" id="selection-custom">Ask a custom question…</button></li>
+<li><button type="button" id="selection-dismiss">Clear selection</button></li>
+</ul>
+</div>{{end}}{{end}}
 
 {{define "files"}}{{if .Session}}<nav>
 <h3><a href="{{sessionURL .Session}}">Session files</a></h3>
@@ -48,7 +62,8 @@ body:has(#selection-bar:not([hidden])) { padding-bottom: 14em; }
 <ul>{{range .Payload.Attacks}}{{if ne .ID $p.Session}}<li><a href="/payload/{{$p.Payload.SHA256}}?session={{.ID}}">{{.StartedAt.UTC.Format "2006-01-02 15:04"}}</a></li>{{end}}{{end}}</ul>{{end}}
 </nav>{{end}}{{end}}
 
-{{define "ask"}}<h3>Ask AI about {{if .Selected}}this function{{else}}this binary{{end}}</h3>
+{{define "ask"}}<details id="ai-session" open>
+<summary>Ask AI about {{if .Selected}}this function{{else}}this binary{{end}}</summary>
 {{if .AIEnabled}}<form method="post" action="/payload/{{.Payload.SHA256}}/ask#answer">
 <input type="hidden" name="name" value="{{if .Selected}}{{.Selected.Name}}{{end}}">
 <input type="hidden" name="session" value="{{.Session}}">
@@ -56,12 +71,13 @@ body:has(#selection-bar:not([hidden])) { padding-bottom: 14em; }
 <input type="hidden" name="selected_code" id="selected-code" value="{{.SelectedCode}}">
 <input type="hidden" name="selected_lines" id="selected-lines" value="{{.SelectedLines}}">
 {{if .Code}}<div id="selection-bar"{{if not .SelectedCode}} hidden{{end}}>
-<strong>Ask AI about selection</strong> <span id="selection-label">{{if .SelectedLines}}lines {{.SelectedLines}}{{end}}</span>
-<button type="button" id="selection-ask">Ask</button> <button type="button" id="selection-clear">Clear</button>
+<strong>Selection</strong> <span id="selection-label">{{if .SelectedLines}}lines {{.SelectedLines}}{{end}}</span>
+<button type="button" id="selection-clear">Clear</button>
 <pre id="selection-preview">{{.SelectedCode}}</pre>
 </div>{{end}}
 <textarea name="question" rows="3" maxlength="1000" required placeholder="What does this do?">{{.Question}}</textarea>
 <button>Ask</button> <small>model: {{.Model}}</small>
 </form>{{if .Code}}<script src="/static/select.js" defer></script>{{end}}{{else}}<p>AI questions are not configured.</p>{{end}}
 <div id="answer">{{if .Error}}<p class="error">{{.Error}}</p>{{end}}{{if .Answer}}{{if .Quoted.Code}}<p>About the selection{{if .Quoted.Lines}} (lines {{.Quoted.Lines}}){{end}}:</p><blockquote><pre>{{.Quoted.Code}}</pre></blockquote>{{end}}<div class="answer">{{.Answer}}</div>{{end}}</div>
+</details>
 {{end}}

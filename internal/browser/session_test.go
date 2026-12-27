@@ -67,7 +67,7 @@ func TestAskAboutSelection(t *testing.T) {
 	h.signIn(t)
 	view := h.do("GET", functionURL(sha, "main", ""), nil)
 	body := view.Body.String()
-	if !strings.Contains(body, `data-line="1"`) || !strings.Contains(body, `src="/static/select.js"`) || !strings.Contains(view.Header().Get("Content-Security-Policy"), "script-src 'self'") {
+	if !strings.Contains(body, `data-line="1"`) || !strings.Contains(body, `<details id="ai-session" open>`) || !strings.Contains(body, "Explain how this works") || strings.Index(body, "<aside>") > strings.Index(body, `id="ai-session"`) || !strings.Contains(body, `src="/static/select.js"`) || !strings.Contains(view.Header().Get("Content-Security-Policy"), "script-src 'self'") {
 		t.Fatalf("view: %s", body)
 	}
 	if rec := h.do("GET", "/static/select.js", nil); rec.Code != http.StatusOK || !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/javascript") {

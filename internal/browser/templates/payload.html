@@ -18,7 +18,9 @@
 {{else}}<p><em>No function index for this payload; showing the stored text.</em></p>{{end}}
 {{template "code" .}}
 {{else}}<p>No decompiled output is stored for this payload.</p>{{end}}
-{{template "ask" .}}
 </section>
+<aside>
+{{template "ask" .}}
+</aside>
 </div>
 {{template "foot" .}}
