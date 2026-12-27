@@ -109,6 +109,58 @@ func TestScanDirectCowrie(t *testing.T) {
 	}
 }
 
+func TestScanDirectCowrieFollowsFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sessions.jsonl")
+	reader, q := newTestReader(t, options{cowrie: path})
+	ctx := context.Background()
+	scan := func(want int) {
+		t.Helper()
+		if err := reader.scan(ctx); err != nil || q.Len() != want {
+			t.Fatalf("jobs=%d, want %d; err=%v", q.Len(), want, err)
+		}
+	}
+	write := func(data string, appendData bool) {
+		t.Helper()
+		flags := os.O_CREATE | os.O_WRONLY | os.O_TRUNC
+		if appendData {
+			flags = os.O_WRONLY | os.O_APPEND
+		}
+		f, err := os.OpenFile(path, flags, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.WriteString(data); err != nil {
+			_ = f.Close()
+			t.Fatal(err)
+		}
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	connect, closed, _ := strings.Cut(fixture, "\n")
+	write(connect+"\n"+closed[:10], false)
+	scan(0)
+	write(strings.TrimSuffix(closed[10:], "\n"), true)
+	scan(0)
+	write("\n", true)
+	scan(1)
+	scan(1)
+	job, err := q.Dequeue(ctx)
+	if err != nil || len(job.Events) != 2 {
+		t.Fatalf("appended session: %+v, %v", job, err)
+	}
+
+	write(fixture+fixture, true)
+	scan(2)
+	write(fixture, false)
+	scan(3)
+	if err := os.Rename(path, path+".old"); err != nil {
+		t.Fatal(err)
+	}
+	write(fixture, false)
+	scan(4)
+}
+
 func newTestReader(t *testing.T, opts options) (*spoolReader, *pipeline.MemoryJobQueue) {
 	t.Helper()
 	q := pipeline.NewMemoryJobQueue(8)

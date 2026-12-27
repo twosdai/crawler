@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -100,16 +101,21 @@ func run(ctx context.Context, opts options, databaseURL string, logger *slog.Log
 }
 
 type spoolReader struct {
-	sessionizer *pipeline.Sessionizer
-	key         []byte
-	opts        options
-	metrics     *observability.Registry
-	logger      *slog.Logger
-	seen        map[string]struct{}
+	sessionizer  *pipeline.Sessionizer
+	key          []byte
+	opts         options
+	metrics      *observability.Registry
+	logger       *slog.Logger
+	seen         map[string]struct{}
+	cowrieFile   fs.FileInfo
+	cowrieOffset int64
 }
 
 func (s *spoolReader) scan(ctx context.Context) error {
 	if s.opts.cowrie != "" {
+		if !s.opts.once {
+			return s.ingestAppended(ctx)
+		}
 		return s.ingest(ctx, s.opts.cowrie, shipper.ObjectMetadata{})
 	}
 	var failures []error
@@ -156,6 +162,38 @@ func (s *spoolReader) scan(ctx context.Context) error {
 	return errors.Join(append(failures, err)...)
 }
 
+func (s *spoolReader) ingestAppended(ctx context.Context) error {
+	path := s.opts.cowrie
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	offset := s.cowrieOffset
+	if s.cowrieFile == nil || !os.SameFile(s.cowrieFile, info) || info.Size() < offset {
+		offset = 0
+	}
+	if _, err := f.Seek(offset, io.SeekStart); err != nil {
+		return err
+	}
+	data, err := io.ReadAll(f)
+	if err != nil {
+		return err
+	}
+	complete := bytes.LastIndexByte(data, '\n') + 1
+	if complete > 0 {
+		if err := s.ingestData(ctx, path, shipper.ObjectMetadata{}, data[:complete]); err != nil {
+			return err
+		}
+	}
+	s.cowrieFile, s.cowrieOffset = info, offset+int64(complete)
+	return nil
+}
+
 func (s *spoolReader) ingest(ctx context.Context, path string, meta shipper.ObjectMetadata) error {
 	if _, ok := s.seen[path]; ok {
 		return nil
@@ -164,6 +202,15 @@ func (s *spoolReader) ingest(ctx context.Context, path string, meta shipper.Obje
 	if err != nil {
 		return err
 	}
+	if err := s.ingestData(ctx, path, meta, data); err != nil {
+		return err
+	}
+	s.seen[path] = struct{}{}
+	return nil
+}
+
+func (s *spoolReader) ingestData(ctx context.Context, path string, meta shipper.ObjectMetadata, data []byte) error {
+	var err error
 	if meta.Encrypted {
 		data, err = shipper.DecryptPayload(s.key, data)
 		if err != nil {
@@ -227,7 +274,6 @@ func (s *spoolReader) ingest(ctx context.Context, path string, meta shipper.Obje
 		s.metrics.RecordIngestion(sensor, protocol, 1)
 		s.metrics.RecordSensorHeartbeat(sensor, s.opts.region, time.Now())
 	}
-	s.seen[path] = struct{}{}
 	s.logger.Info("Cowrie input ingested", "object", path, "events", len(events), "jobs", jobs)
 	return nil
 }
