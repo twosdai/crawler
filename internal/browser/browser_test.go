@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -23,6 +24,9 @@ type fakeStore struct {
 	functions []storage.Function
 	summary   string
 	payloads  int
+	fileType  string
+	attacks   []storage.Attack
+	files     int
 }
 
 func (f fakeStore) ListPayloads(_ context.Context, limit, offset int) ([]storage.PayloadSummary, error) {
@@ -38,11 +42,51 @@ func (f fakeStore) GetPayload(_ context.Context, digest string) (*storage.Payloa
 	if digest != sha {
 		return nil, storage.ErrNotFound
 	}
-	return &storage.PayloadDetail{Payload: storage.Payload{SHA256: sha, FileType: "elf"}, DecompiledSummary: f.summary}, nil
+	fileType := f.fileType
+	if fileType == "" {
+		fileType = "elf"
+	}
+	return &storage.PayloadDetail{Payload: storage.Payload{SHA256: sha, FileType: fileType}, DecompiledSummary: f.summary, Attacks: f.attacks}, nil
 }
 
 func (f fakeStore) PayloadFunctions(context.Context, string) ([]storage.Function, error) {
 	return f.functions, nil
+}
+
+func (fakeStore) ListSessions(context.Context, int, int) ([]storage.SessionSummary, error) {
+	return []storage.SessionSummary{{ID: "sess-1", FileCount: 2}}, nil
+}
+
+func (f fakeStore) SessionFiles(_ context.Context, id string, limit, offset int) ([]storage.PayloadSummary, error) {
+	if f.files > 0 {
+		var files []storage.PayloadSummary
+		for i := offset; i < min(f.files, offset+limit); i++ {
+			files = append(files, storage.PayloadSummary{Payload: storage.Payload{SHA256: fmt.Sprintf("%064d", i)}})
+		}
+		return files, nil
+	}
+	other := strings.Repeat("c", 64)
+	if id == "sess-2" {
+		other = strings.Repeat("d", 64)
+	}
+	return []storage.PayloadSummary{
+		{Payload: storage.Payload{SHA256: sha, FileType: "elf"}},
+		{Payload: storage.Payload{SHA256: other, FileType: "bash"}, Decompiled: true},
+	}, nil
+}
+
+func (fakeStore) GetAttack(_ context.Context, id string) (*storage.Attack, error) {
+	if id != "sess-1" {
+		return nil, storage.ErrNotFound
+	}
+	return &storage.Attack{ID: id}, nil
+}
+
+func (fakeStore) GetAttackTimeline(context.Context, string) ([]storage.TimelineEvent, error) {
+	return []storage.TimelineEvent{
+		{Kind: "file_download", Description: "http://bad.test/<x>.sh"},
+		{Kind: "command", Description: "secret command"},
+	}, nil
 }
 
 type fakeAuth struct{ calls int }
@@ -194,15 +238,15 @@ func TestFunctionNavigationAndSearch(t *testing.T) {
 	if !strings.Contains(body, "1 of 2 functions") || strings.Contains(body, "name=main") {
 		t.Fatalf("search: %s", body)
 	}
-	body = h.do("GET", functionURL(sha, "main"), nil).Body.String()
+	body = h.do("GET", functionURL(sha, "main", ""), nil).Body.String()
 	if !strings.Contains(body, `name=helper">helper</a>()`) || strings.Contains(body, "<img") || !strings.Contains(body, "<li>puts</li>") {
 		t.Fatalf("main: %s", body)
 	}
-	body = h.do("GET", functionURL(sha, "helper"), nil).Body.String()
+	body = h.do("GET", functionURL(sha, "helper", ""), nil).Body.String()
 	if !strings.Contains(body, `name=main">main</a></li>`) {
 		t.Fatalf("callers: %s", body)
 	}
-	for _, path := range []string{functionURL(sha, "nope"), "/payload/" + strings.Repeat("b", 64), "/payload/xyz", "/payload/" + sha + "/raw"} {
+	for _, path := range []string{functionURL(sha, "nope", ""), "/payload/" + strings.Repeat("b", 64), "/payload/xyz", "/payload/" + sha + "/raw"} {
 		if rec := h.do("GET", path, nil); rec.Code != http.StatusNotFound {
 			t.Errorf("%s = %d", path, rec.Code)
 		}
@@ -262,7 +306,7 @@ func TestAskInputBounded(t *testing.T) {
 		functions []storage.Function
 		selected  *storage.Function
 	}{{functions, &functions[0]}, {functions, nil}, {nil, nil}} {
-		input, err := buildAskInput("q", payload, c.functions, c.selected)
+		input, _, err := buildAskInput("q", payload, c.functions, c.selected, selection{Lines: "900", Code: functions[0].Code[:maxSelection]})
 		if err != nil || len(input) > maxContextBytes {
 			t.Fatalf("len = %d, %v", len(input), err)
 		}

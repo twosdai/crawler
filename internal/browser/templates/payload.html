@@ -1,17 +1,26 @@
 {{template "head" .}}
 <h2>{{.Payload.SHA256}}</h2>
 <p>{{.Payload.FileType}} · {{.Payload.SizeBytes}} bytes{{range .Payload.YARAHits}} · {{.}}{{end}} · seen in {{len .Payload.Attacks}} session(s)</p>
+<div class="columns">
+{{template "files" .}}
+<section>
 {{if .Total}}
 {{if .Reconstructed}}<p><em>Functions reconstructed from the stored decompiler text; addresses and calls may be incomplete.</em></p>{{end}}
-<form method="get" action="/payload/{{.Payload.SHA256}}"><input name="q" value="{{.Query}}" placeholder="search functions"> <button>Search</button> {{len .Functions}} of {{.Total}} functions</form>
+<form method="get" action="/payload/{{.Payload.SHA256}}"><input type="hidden" name="session" value="{{.Session}}"><input name="q" value="{{.Query}}" placeholder="search functions"> <button>Search</button> {{len .Functions}} of {{.Total}} functions</form>
 <table>
 <tr><th>Function</th><th>Address</th><th>Calls</th></tr>
-{{$sha := .Payload.SHA256}}{{range .Functions}}<tr><td><a href="{{functionURL $sha .Name}}">{{.Name}}</a></td><td>{{.Address}}</td><td>{{len .Callees}}</td></tr>
+{{$sha := .Payload.SHA256}}{{$session := .Session}}{{range .Functions}}<tr><td><a href="{{functionURL $sha .Name $session}}">{{.Name}}</a></td><td>{{.Address}}</td><td>{{len .Callees}}</td></tr>
 {{else}}<tr><td colspan="3">No function matches.</td></tr>{{end}}
 </table>
-{{else if .Payload.DecompiledSummary}}
-<p><em>No function index for this payload; showing the stored listing.</em></p>
-<pre>{{.Payload.DecompiledSummary}}</pre>
+{{else if .Code}}
+{{if .Archive}}<p>{{len .Archive}} decompiled files:</p>
+<ul>{{$p := .}}{{range .Archive}}<li{{if eq .Name $p.File}} class="current"{{end}}><a href="/payload/{{$p.Payload.SHA256}}?file={{.Name}}&amp;session={{$p.Session}}">{{.Name}}</a></li>{{end}}</ul>
+{{else}}<p><em>No function index for this payload; showing the stored text.</em></p>{{end}}
+{{template "code" .}}
 {{else}}<p>No decompiled output is stored for this payload.</p>{{end}}
+</section>
+<aside>
 {{template "ask" .}}
+</aside>
+</div>
 {{template "foot" .}}

@@ -1,12 +1,13 @@
 {{template "head" .}}
-<p><a href="/payload/{{.Payload.SHA256}}">← {{.Payload.SHA256}}</a></p>
+<p><a href="/payload/{{.Payload.SHA256}}{{if .Session}}?session={{.Session}}{{end}}">← {{.Payload.SHA256}}</a></p>
 <h2>{{.Selected.Name}} <small>{{.Selected.Address}}</small></h2>
 <div class="columns">
+{{template "files" .}}
 <section>
-<pre>{{range .Code}}{{if .URL}}<a href="{{.URL}}">{{.Text}}</a>{{else}}{{.Text}}{{end}}{{end}}</pre>
-{{template "ask" .}}
+{{template "code" .}}
 </section>
 <aside>
+{{template "ask" .}}
 <h3>Calls</h3>
 <ul>{{range .Callees}}<li>{{if .URL}}<a href="{{.URL}}">{{.Name}}</a>{{else}}{{.Name}}{{end}}</li>{{else}}<li>none</li>{{end}}</ul>
 <h3>Called by</h3>

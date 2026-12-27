@@ -1,0 +1,9 @@
+{{template "head" .}}
+<h2>Sessions with captured files</h2>
+<table>
+<tr><th>Session</th><th>Started (UTC)</th><th>Protocol</th><th>Source</th><th>Files</th></tr>
+{{range .Sessions}}<tr><td><a href="{{sessionURL .ID}}">{{.ID}}</a></td><td>{{.StartedAt.UTC.Format "2006-01-02 15:04"}}</td><td>{{.Protocol}}</td><td>{{.SourceIP}}</td><td>{{.FileCount}}</td></tr>
+{{else}}<tr><td colspan="5">No sessions with files{{if .PrevPage}} on this page{{end}}.</td></tr>{{end}}
+</table>
+<p>{{if .PrevPage}}<a href="/sessions?page={{.PrevPage}}">← Prev</a> {{end}}{{if .NextPage}}<a href="/sessions?page={{.NextPage}}">Next →</a>{{end}}</p>
+{{template "foot" .}}

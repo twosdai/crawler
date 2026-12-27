@@ -23,11 +23,18 @@ import (
 //go:embed templates/*.html
 var templateFS embed.FS
 
+//go:embed static/select.js
+var selectScript []byte
+
 var pages = template.Must(template.New("").Funcs(template.FuncMap{
 	"functionURL": functionURL,
+	"sessionURL":  sessionURL,
 }).ParseFS(templateFS, "templates/*.html"))
 
-const payloadsPerPage = 500
+const (
+	payloadsPerPage = 500
+	maxSessionFiles = 200
+)
 
 var digestPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
@@ -36,6 +43,10 @@ type Store interface {
 	ListPayloads(ctx context.Context, limit, offset int) ([]storage.PayloadSummary, error)
 	GetPayload(context.Context, string) (*storage.PayloadDetail, error)
 	PayloadFunctions(context.Context, string) ([]storage.Function, error)
+	ListSessions(ctx context.Context, limit, offset int) ([]storage.SessionSummary, error)
+	SessionFiles(ctx context.Context, attackID string, limit, offset int) ([]storage.PayloadSummary, error)
+	GetAttack(context.Context, string) (*storage.Attack, error)
+	GetAttackTimeline(context.Context, string) ([]storage.TimelineEvent, error)
 }
 
 type Config struct {
@@ -71,13 +82,27 @@ type page struct {
 	PrevPage, NextPage             int
 	Reconstructed                  bool
 	Selected                       *storage.Function
-	Code                           []segment
+	Code                           []codeLine
+	Sessions                       []storage.SessionSummary
+	Session                        string
+	SessionFiles                   []storage.PayloadSummary
+	Transfers                      []storage.TimelineEvent
+	Archive                        []archiveFile
+	File                           string
+	SelectedCode, SelectedLines    string
+	Quoted                         selection
 	Callees, Callers               []link
 }
 
-func functionURL(sha, name string) string {
-	return "/payload/" + sha + "/function?" + url.Values{"name": {name}}.Encode()
+func functionURL(sha, name, session string) string {
+	query := url.Values{"name": {name}}
+	if session != "" {
+		query.Set("session", session)
+	}
+	return "/payload/" + sha + "/function?" + query.Encode()
 }
+
+func sessionURL(id string) string { return "/session/" + url.PathEscape(id) }
 
 // NewHandler builds the browser's routes. Everything but login requires a session.
 func NewHandler(cfg Config) (http.Handler, error) {
@@ -102,13 +127,19 @@ func NewHandler(cfg Config) (http.Handler, error) {
 		http.SetCookie(w, &http.Cookie{Name: sessionCookie, Path: "/", MaxAge: -1, HttpOnly: true, SameSite: http.SameSiteStrictMode})
 		http.Redirect(w, r, "/login", http.StatusSeeOther)
 	})
+	mux.HandleFunc("GET /static/select.js", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		_, _ = w.Write(selectScript)
+	})
 	mux.HandleFunc("GET /{$}", s.private(s.list))
+	mux.HandleFunc("GET /sessions", s.private(s.sessionList))
+	mux.HandleFunc("GET /session/{id}", s.private(s.session))
 	mux.HandleFunc("GET /payload/{sha}", s.private(s.payload))
 	mux.HandleFunc("GET /payload/{sha}/function", s.private(s.function))
 	mux.HandleFunc("POST /payload/{sha}/ask", s.private(s.ask))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
-		h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+		h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "same-origin")
 		h.Set("Cache-Control", "no-store")
@@ -117,7 +148,7 @@ func NewHandler(cfg Config) (http.Handler, error) {
 				http.Error(w, "cross-origin request refused", http.StatusForbidden)
 				return
 			}
-			r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+			r.Body = http.MaxBytesReader(w, r.Body, 32<<10)
 		}
 		mux.ServeHTTP(w, r)
 	}), nil
@@ -181,10 +212,7 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) list(w http.ResponseWriter, r *http.Request) {
-	number, err := strconv.Atoi(r.URL.Query().Get("page"))
-	if err != nil || number < 1 || number > math.MaxInt32 {
-		number = 1
-	}
+	number := pageNumber(r)
 	// One extra row shows whether there is a next page.
 	payloads, err := s.Store.ListPayloads(r.Context(), payloadsPerPage+1, (number-1)*payloadsPerPage)
 	if err != nil {
@@ -197,6 +225,76 @@ func (s *server) list(w http.ResponseWriter, r *http.Request) {
 	}
 	data.Payloads = payloads
 	s.render(w, http.StatusOK, "list.html", data)
+}
+
+func pageNumber(r *http.Request) int {
+	number, err := strconv.Atoi(r.URL.Query().Get("page"))
+	if err != nil || number < 1 || number > math.MaxInt32 {
+		return 1
+	}
+	return number
+}
+
+func (s *server) sessionList(w http.ResponseWriter, r *http.Request) {
+	number := pageNumber(r)
+	sessions, err := s.Store.ListSessions(r.Context(), payloadsPerPage+1, (number-1)*payloadsPerPage)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	data := page{Title: "Sessions", LoggedIn: true, PrevPage: number - 1}
+	if len(sessions) > payloadsPerPage {
+		sessions, data.NextPage = sessions[:payloadsPerPage], number+1
+	}
+	data.Sessions = sessions
+	s.render(w, http.StatusOK, "sessions.html", data)
+}
+
+func (s *server) session(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	attack, err := s.Store.GetAttack(r.Context(), id)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	number := pageNumber(r)
+	files, err := s.Store.SessionFiles(r.Context(), attack.ID, maxSessionFiles+1, (number-1)*maxSessionFiles)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	events, err := s.Store.GetAttackTimeline(r.Context(), attack.ID)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	data := page{Title: "Session " + attack.ID, LoggedIn: true, Session: attack.ID, PrevPage: number - 1}
+	if len(files) > maxSessionFiles {
+		files, data.NextPage = files[:maxSessionFiles], number+1
+	}
+	data.SessionFiles = files
+	for _, event := range events {
+		if event.Kind == "file_download" || event.Kind == "file_upload" {
+			data.Transfers = append(data.Transfers, event)
+		}
+	}
+	s.render(w, http.StatusOK, "session.html", data)
+}
+
+// loadSession fills the file panel from the requested session of this payload,
+// defaulting to its most recent one.
+func (s *server) loadSession(r *http.Request, data *page) error {
+	attacks := data.Payload.Attacks
+	if len(attacks) == 0 {
+		return nil
+	}
+	data.Session = attacks[0].ID
+	if wanted := r.FormValue("session"); slices.ContainsFunc(attacks, func(a storage.Attack) bool { return a.ID == wanted }) {
+		data.Session = wanted
+	}
+	var err error
+	data.SessionFiles, err = s.Store.SessionFiles(r.Context(), data.Session, maxSessionFiles, 0)
+	return err
 }
 
 func (s *server) load(r *http.Request) (page, error) {
@@ -218,6 +316,12 @@ func (s *server) load(r *http.Request) (page, error) {
 		data.Reconstructed = len(data.Functions) > 0
 	}
 	data.Total = len(data.Functions)
+	if err := s.loadSession(r, &data); err != nil {
+		return page{}, err
+	}
+	if data.Total == 0 {
+		data.selectListing(r.FormValue("file"))
+	}
 	return data, nil
 }
 
@@ -250,7 +354,7 @@ func selectFunction(data *page, name string) bool {
 	data.Selected, data.Title = &selected, selected.Name
 	urls := make(map[string]string, len(data.Functions))
 	for _, f := range data.Functions {
-		urls[f.Name] = functionURL(sha, f.Name)
+		urls[f.Name] = functionURL(sha, f.Name, data.Session)
 	}
 	for _, callee := range selected.Callees {
 		data.Callees = append(data.Callees, link{callee, urls[callee]})
@@ -258,7 +362,7 @@ func selectFunction(data *page, name string) bool {
 	for _, caller := range callers(data.Functions, name) {
 		data.Callers = append(data.Callers, link{caller, urls[caller]})
 	}
-	data.Code = linkCode(selected.Code, name, urls)
+	data.Code = numberLines(linkCode(selected.Code, name, urls))
 	return true
 }
 
@@ -300,15 +404,24 @@ func (s *server) ask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	data.Question = strings.TrimSpace(r.PostFormValue("question"))
+	chosen := parseSelection(r.PostFormValue("selected_code"), r.PostFormValue("selected_lines"))
+	data.SelectedCode, data.SelectedLines = chosen.Code, chosen.Lines
 	status := http.StatusOK
 	switch {
 	case s.Asker == nil:
 		status, data.Error = http.StatusServiceUnavailable, "AI questions are not configured"
+	case len(chosen.Code) > maxSelection:
+		data.SelectedCode, data.SelectedLines = "", ""
+		status, data.Error = http.StatusBadRequest, "the selection is too large; highlight at most 4096 bytes"
 	case data.Question == "" || len(data.Question) > maxQuestion:
 		status, data.Error = http.StatusBadRequest, "enter a question of at most 1000 bytes"
 	default:
 		var input []byte
-		if input, err = buildAskInput(data.Question, data.Payload, data.Functions, data.Selected); err == nil {
+		payload := *data.Payload
+		if data.File != "" {
+			payload.DecompiledSummary = data.listing()
+		}
+		if input, data.Quoted, err = buildAskInput(data.Question, &payload, data.Functions, data.Selected, chosen); err == nil {
 			data.Answer, err = s.Asker.CompleteText(r.Context(), askInstructions, input, maxAnswerTokens)
 		}
 		if errors.Is(err, pipeline.ErrTokenBudget) {
