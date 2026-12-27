@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -47,26 +49,49 @@ type CowrieEvent struct {
 
 // rawCowrieEvent allows flexible timestamp parsing across Cowrie ISO-8601 variants.
 type rawCowrieEvent struct {
-	EventID   string  `json:"eventid"`
-	Session   string  `json:"session"`
-	Timestamp string  `json:"timestamp"`
-	Sensor    string  `json:"sensor,omitempty"`
-	Region    string  `json:"region,omitempty"`
-	SrcIP     string  `json:"src_ip,omitempty"`
-	SrcPort   int     `json:"src_port,omitempty"`
-	DstIP     string  `json:"dst_ip,omitempty"`
-	DstPort   int     `json:"dst_port,omitempty"`
-	Protocol  string  `json:"protocol,omitempty"`
-	Username  string  `json:"username,omitempty"`
-	Password  string  `json:"password,omitempty"`
-	Input     string  `json:"input,omitempty"`
-	URL       string  `json:"url,omitempty"`
-	Outfile   string  `json:"outfile,omitempty"`
-	Filename  string  `json:"filename,omitempty"`
-	SHASum    string  `json:"shasum,omitempty"`
-	TTYLog    string  `json:"ttylog,omitempty"`
-	Duration  float64 `json:"duration,omitempty"`
-	Message   string  `json:"message,omitempty"`
+	EventID   string      `json:"eventid"`
+	Session   string      `json:"session"`
+	Timestamp string      `json:"timestamp"`
+	Sensor    string      `json:"sensor,omitempty"`
+	Region    string      `json:"region,omitempty"`
+	SrcIP     string      `json:"src_ip,omitempty"`
+	SrcPort   int         `json:"src_port,omitempty"`
+	DstIP     string      `json:"dst_ip,omitempty"`
+	DstPort   int         `json:"dst_port,omitempty"`
+	Protocol  string      `json:"protocol,omitempty"`
+	Username  string      `json:"username,omitempty"`
+	Password  string      `json:"password,omitempty"`
+	Input     string      `json:"input,omitempty"`
+	URL       string      `json:"url,omitempty"`
+	Outfile   string      `json:"outfile,omitempty"`
+	Filename  string      `json:"filename,omitempty"`
+	SHASum    string      `json:"shasum,omitempty"`
+	TTYLog    string      `json:"ttylog,omitempty"`
+	Duration  flexFloat64 `json:"duration,omitempty"`
+	Message   string      `json:"message,omitempty"`
+}
+
+type flexFloat64 float64
+
+func (f *flexFloat64) UnmarshalJSON(data []byte) error {
+	var value float64
+	if len(data) > 0 && data[0] == '"' {
+		var text string
+		if err := json.Unmarshal(data, &text); err != nil {
+			return err
+		}
+		if text = strings.TrimSpace(text); text != "" {
+			var err error
+			value, err = strconv.ParseFloat(text, 64)
+			if err != nil || math.IsNaN(value) || math.IsInf(value, 0) {
+				return fmt.Errorf("invalid numeric duration")
+			}
+		}
+	} else if err := json.Unmarshal(data, &value); err != nil {
+		return err
+	}
+	*f = flexFloat64(value)
+	return nil
 }
 
 var cowrieTimeLayouts = []string{
@@ -130,7 +155,7 @@ func ParseCowrieJSONL(r io.Reader) ([]CowrieEvent, error) {
 			Filename:  raw.Filename,
 			SHASum:    strings.ToLower(strings.TrimSpace(raw.SHASum)),
 			TTYLog:    raw.TTYLog,
-			Duration:  raw.Duration,
+			Duration:  float64(raw.Duration),
 			Message:   raw.Message,
 		})
 	}
