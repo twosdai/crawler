@@ -150,6 +150,7 @@ type heartbeatQueue struct {
 	dequeued  atomic.Bool
 	extends   atomic.Int64
 	finished  atomic.Bool
+	requeued  atomic.Bool
 }
 
 func (q *heartbeatQueue) Dequeue(context.Context) (pipeline.AnalysisJob, error) {
@@ -170,7 +171,10 @@ func (q *heartbeatQueue) Finish(context.Context, string, error) error {
 	return nil
 }
 
-func (q *heartbeatQueue) Requeue(context.Context, string) error { return nil }
+func (q *heartbeatQueue) Requeue(context.Context, string) error {
+	q.requeued.Store(true)
+	return nil
+}
 
 func (q *heartbeatQueue) LeaseDuration() time.Duration { return q.lease }
 
@@ -205,5 +209,37 @@ func TestRunQueueSkipsSaveWhenLeaseLost(t *testing.T) {
 	}
 	if queue.finished.Load() {
 		t.Fatal("expected Finish not to be called after lease loss")
+	}
+}
+
+func TestRunQueueRequeuesOnTransientLeaseCheckError(t *testing.T) {
+	ctx := context.Background()
+	events, err := pipeline.ParseCowrieJSONL(bytes.NewBufferString(
+		`{"eventid":"cowrie.session.connect","session":"transient","timestamp":"2026-12-26T18:00:00Z","src_ip":"192.0.2.12","dst_port":22,"protocol":"ssh"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	queue := &heartbeatQueue{
+		job:       pipeline.AnalysisJob{JobID: "transient-job", SessionID: "transient", Events: events},
+		lease:     time.Minute,
+		extendErr: errors.New("connection reset by peer"),
+	}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	orch, err := pipeline.NewOrchestrator(nil, nil, &pipeline.MockAIProvider{}, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved atomic.Int64
+	if err := runQueue(ctx, orch, queue, slowWriter{saved: &saved}, true); err == nil {
+		t.Fatal("expected once-mode runQueue to report transient failure")
+	}
+	if saved.Load() != 0 {
+		t.Fatalf("expected no report save on transient lease verification error, got %d", saved.Load())
+	}
+	if queue.finished.Load() {
+		t.Fatal("expected Finish not to mark job permanently failed on transient lease check error")
+	}
+	if !queue.requeued.Load() {
+		t.Fatal("expected job to be requeued for retry on transient lease check error")
 	}
 }

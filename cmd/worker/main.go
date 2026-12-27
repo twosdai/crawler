@@ -255,6 +255,8 @@ func startLeaseHeartbeat(ctx context.Context, queue workerQueue, jobID string, l
 	}
 }
 
+var errLeaseVerifyTransient = errors.New("verify job lease before save")
+
 func runQueue(ctx context.Context, orch *pipeline.Orchestrator, queue workerQueue, writer storage.Writer, once bool) error {
 	var failures int
 	orch.UpdateQueueDepth(ctx, queue)
@@ -282,7 +284,13 @@ func runQueue(ctx context.Context, orch *pipeline.Orchestrator, queue workerQueu
 		var beforeSave func(context.Context) error
 		if extender, ok := queue.(leaseExtender); ok {
 			beforeSave = func(saveCtx context.Context) error {
-				return extender.ExtendLease(saveCtx, job.JobID)
+				if err := extender.ExtendLease(saveCtx, job.JobID); err != nil {
+					if errors.Is(err, pipeline.ErrJobLeaseLost) {
+						return err
+					}
+					return fmt.Errorf("%w: %w", errLeaseVerifyTransient, err)
+				}
+				return nil
 			}
 		}
 		_, jobErr := processWithLeaseCheck(jobCtx, orch, writer, beforeSave, job)
@@ -290,6 +298,19 @@ func runQueue(ctx context.Context, orch *pipeline.Orchestrator, queue workerQueu
 		stopHeartbeat()
 		if leaseLost {
 			orch.Logger.Warn("skipping finish for job whose lease was lost", "job_id", job.JobID)
+			continue
+		}
+		if errors.Is(jobErr, errLeaseVerifyTransient) {
+			finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			requeueErr := queue.Requeue(finishCtx, job.JobID)
+			cancel()
+			if requeueErr != nil && !errors.Is(requeueErr, pipeline.ErrJobLeaseLost) {
+				orch.Logger.Warn("requeue job after transient lease verification failure failed; lease expiry will reclaim it", "job_id", job.JobID, "error", requeueErr)
+			}
+			if once {
+				failures++
+			}
+			orch.Logger.Warn("transient lease check error before save; requeued job", "job_id", job.JobID, "error", jobErr)
 			continue
 		}
 		finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
