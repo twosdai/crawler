@@ -1,4 +1,32 @@
 ---
+- name: Validate the private T-Pot Web UI configuration
+  when: crawler_tpot_web_htpasswd is defined
+  block:
+    - name: Validate the password hashes and TLS paths
+      ansible.builtin.assert:
+        that:
+          - crawler_tpot_web_htpasswd is string and crawler_tpot_web_htpasswd | trim | length > 0
+          - (crawler_tpot_web_tls_cert_path | default('')).startswith('/')
+          - (crawler_tpot_web_tls_key_path | default('')).startswith('/')
+      no_log: true
+
+    - name: Check the TLS certificate and key files
+      ansible.builtin.stat:
+        path: "{{ item }}"
+        follow: true
+        get_checksum: false
+      loop:
+        - "{{ crawler_tpot_web_tls_cert_path }}"
+        - "{{ crawler_tpot_web_tls_key_path }}"
+      register: tpot_hive_web_tls
+
+    - name: Require both TLS files before changing the Hive configuration
+      ansible.builtin.assert:
+        that: item.stat.isreg | default(false)
+      loop: "{{ tpot_hive_web_tls.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
 - name: Create the Hive configuration directory
   ansible.builtin.file:
     path: "{{ crawler_root }}/hive"
@@ -44,6 +72,7 @@
   loop:
     - pipelines.yml
     - http_input_cowrie.conf
+    - http_input_elasticsearch.conf
   register: tpot_hive_forwarding
 
 - name: Configure T-Pot Hive containers
@@ -53,12 +82,33 @@
     mode: '0644'
   register: tpot_hive_compose
 
-- name: Configure Kibana for direct WireGuard access without a base path
+- name: Configure Kibana
   ansible.builtin.template:
     src: kibana.yml.j2
     dest: "{{ crawler_root }}/hive/kibana.yml"
     mode: '0644'
   register: tpot_hive_kibana
+
+- name: Configure the private T-Pot Web UI
+  when: crawler_tpot_web_htpasswd is defined
+  block:
+    - name: Configure the T-Pot reverse proxy
+      ansible.builtin.template:
+        src: tpot-web.conf.j2
+        dest: "{{ crawler_root }}/hive/tpot-web.conf"
+        mode: '0644'
+      register: tpot_hive_proxy
+
+    - name: Install the T-Pot Web UI password hashes
+      ansible.builtin.copy:
+        content: "{{ crawler_tpot_web_htpasswd | trim }}\n"
+        dest: "{{ crawler_root }}/hive/nginxpasswd"
+        owner: root
+        group: '101'
+        mode: '0640'
+      register: tpot_hive_web_auth
+      no_log: true
+      diff: false
 
 - name: Start Hive services
   ansible.builtin.include_role:
@@ -66,7 +116,9 @@
     tasks_from: compose
   vars:
     common_compose_name: hive
-    common_compose_changed: "{{ tpot_hive_compose.changed or tpot_hive_kibana.changed or tpot_hive_forwarding.changed }}"
+    common_compose_changed: >-
+      {{ tpot_hive_compose.changed or tpot_hive_kibana.changed or tpot_hive_forwarding.changed or
+         (tpot_hive_proxy.changed | default(false)) or (tpot_hive_web_auth.changed | default(false)) }}
 
 - name: Provision the Go sessionizer
   ansible.builtin.include_role:

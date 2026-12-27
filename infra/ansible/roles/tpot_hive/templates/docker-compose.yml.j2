@@ -27,6 +27,7 @@ services:
     volumes:
       - ./pipelines.yml:/usr/share/logstash/config/pipelines.yml:ro
       - ./http_input_cowrie.conf:/etc/logstash/http_input_cowrie.conf:ro
+      - ./http_input_elasticsearch.conf:/etc/logstash/http_input_elasticsearch.conf:ro
       - ./forwarded-cowrie:/var/lib/crawler/forwarded-cowrie
   kibana:
     image: {{ crawler_tpot_repo }}/kibana:{{ crawler_tpot_version }}
@@ -35,7 +36,66 @@ services:
     depends_on:
       elasticsearch:
         condition: service_healthy
+{% if crawler_tpot_web_htpasswd is not defined %}
     ports:
       - "{{ wg_ip }}:64297:5601/tcp"
+{% endif %}
     volumes:
       - ./kibana.yml:/usr/share/kibana/config/kibana.yml:ro
+{% if crawler_tpot_web_htpasswd is defined %}
+  map_redis:
+    image: {{ crawler_tpot_repo }}/redis:{{ crawler_tpot_version }}
+    platform: linux/{{ arch }}
+    restart: unless-stopped
+    read_only: true
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+  map_data:
+    image: {{ crawler_tpot_repo }}/map:{{ crawler_tpot_version }}
+    platform: linux/{{ arch }}
+    restart: unless-stopped
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+      map_redis:
+        condition: service_healthy
+    environment:
+      MAP_COMMAND: DataServer_v2.py
+      TPOT_ATTACKMAP_TEXT: ENABLED
+  map_web:
+    image: {{ crawler_tpot_repo }}/map:{{ crawler_tpot_version }}
+    platform: linux/{{ arch }}
+    restart: unless-stopped
+    depends_on:
+      map_redis:
+        condition: service_healthy
+    environment:
+      MAP_COMMAND: AttackMapServer.py
+  nginx:
+    image: {{ crawler_tpot_repo }}/nginx:{{ crawler_tpot_version }}
+    platform: linux/{{ arch }}
+    restart: unless-stopped
+    depends_on:
+      - kibana
+      - map_web
+    ports:
+      - "{{ wg_ip }}:64297:64297/tcp"
+    volumes:
+      - ./tpot-web.conf:/etc/nginx/nginx.conf:ro
+      - ./nginxpasswd:/etc/nginx/nginxpasswd:ro
+      - type: bind
+        source: {{ crawler_tpot_web_tls_cert_path | to_json }}
+        target: /etc/nginx/cert/nginx.crt
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: {{ crawler_tpot_web_tls_key_path | to_json }}
+        target: /etc/nginx/cert/nginx.key
+        read_only: true
+        bind:
+          create_host_path: false
+{% endif %}
