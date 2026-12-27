@@ -136,6 +136,16 @@ documentation-only public addresses; it is not a deployment inventory.
 
 ## Verify before considering sensor rollout
 
+For dashboard-only VPN access, set `dashboard_vpn_peers` in the operator
+vars file passed to Ansible. It defaults to an empty list. Supply a
+`name`, a WireGuard `public_key`, and an unused IPv4 overlay `ip` (without
+a CIDR suffix) for each operator. Use keys and addresses distinct from all
+other peers, including the admin and mesh hosts. Keep actual peer entries
+out of the repository. Ansible configures these peers on Platform and Hive
+only. They can reach Grafana on Platform and Kibana on Hive, but not the
+other overlay services. Changing the WireGuard configuration uses the
+existing WireGuard restart handler.
+
 - Confirm WireGuard peer handshakes and SSH over the tunnel; verify SSH and
   administrative workloads are unreachable from outside it.
 - Check the cloud and host firewalls, including Docker-forwarded traffic:

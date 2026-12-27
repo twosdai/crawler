@@ -15,3 +15,11 @@ PublicKey = {{ crawler_wireguard_public_keys[peer] }}
 AllowedIPs = {{ hostvars[peer].wg_ip }}/32
 Endpoint = {{ hostvars[peer].public_ip }}:51820
 {% endfor %}
+{% if crawler_role in ['platform', 'hive'] %}
+{% for peer in common_dashboard_vpn_peers %}
+
+[Peer]
+PublicKey = {{ peer.public_key }}
+AllowedIPs = {{ peer.ip }}/32
+{% endfor %}
+{% endif %}

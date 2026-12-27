@@ -1,8 +1,15 @@
 table inet crawler
 delete table inet crawler
+{% set dashboard_peer_ips = common_dashboard_vpn_peers | map(attribute='ip') | join(', ') if crawler_role in ['platform', 'hive'] else '' %}
 table inet crawler {
   chain input {
     type filter hook input priority filter; policy drop;
+{% if dashboard_peer_ips %}
+{% if crawler_role == 'platform' %}
+    iifname "wg0" ip saddr { {{ dashboard_peer_ips }} } ip daddr {{ wg_ip }} tcp dport 3000 accept
+{% endif %}
+    iifname "wg0" ip saddr { {{ dashboard_peer_ips }} } drop
+{% endif %}
     iifname "lo" accept
     ct state established,related accept
     ip protocol icmp accept
@@ -27,6 +34,12 @@ table inet crawler {
 
   chain forward {
     type filter hook forward priority -10; policy drop;
+{% if dashboard_peer_ips %}
+{% if crawler_role == 'hive' %}
+    iifname "wg0" ip saddr { {{ dashboard_peer_ips }} } meta l4proto tcp ct status dnat ct original ip daddr {{ wg_ip }} ct original proto-dst 64297 accept
+{% endif %}
+    iifname "wg0" ip saddr { {{ dashboard_peer_ips }} } drop
+{% endif %}
     ct state established,related accept
 {% if crawler_role == 'sensor' %}
 {% if public_ingress_enabled | default(false) | bool %}
