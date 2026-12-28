@@ -362,8 +362,17 @@ func (r *DockerSandboxRunner) Decompile(ctx context.Context, format PayloadForma
 			// analyzeHeadless exits zero even when a script fails.
 			fileOut, readErr := os.ReadFile(filepath.Join(outputDir, "decompiled.c"))
 			if readErr == nil && len(fileOut) > 0 {
-				return SandboxResult{Tool: "ghidra", Output: string(fileOut),
-					Functions: readFunctions(filepath.Join(outputDir, "functions.jsonl"))}, nil
+				functions := readFunctions(filepath.Join(outputDir, "functions.jsonl"))
+				if format == FormatELF && truncatedELF(data) {
+					for i := range functions {
+						if functions[i].SymbolSource == "" {
+							functions[i].SymbolSource = TruncatedELF
+						} else {
+							functions[i].SymbolSource = TruncatedELF + ": " + functions[i].SymbolSource
+						}
+					}
+				}
+				return SandboxResult{Tool: "ghidra", Output: string(fileOut), Functions: functions}, nil
 			}
 			err = fmt.Errorf("no decompiled output: %s", tail(out, 2048))
 		}
@@ -526,6 +535,9 @@ func (a *StaticAnalyzer) analyze(ctx context.Context, filename string, data []by
 
 	switch format {
 	case FormatELF:
+		if truncatedELF(data) {
+			res.Warnings = append(res.Warnings, "truncated ELF capture: ELF data extends past EOF")
+		}
 		inspectELF(data, &res)
 	case FormatPE:
 		inspectPE(data, &res)

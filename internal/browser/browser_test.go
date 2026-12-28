@@ -276,7 +276,7 @@ func TestFunctionHighlightsAndFilters(t *testing.T) {
 		{Name: "worker_tied", Callees: []string{"open"}},
 		{Name: "worker_external", Callees: []string{"connect"}},
 		{Name: "worker_deep", Code: strings.Repeat("x++;\n", 35) + "for (;;) {}", Callees: []string{"plain", "socket"}},
-		{Name: "worker_note", Code: `log("readable <img src=x>");`},
+		{Name: "worker_note", Code: `log("https://example.test <img src=x>");`},
 		{Name: "socket"},
 		{Name: "main", Code: "int main(void) { helper(); return 0x2a; }"},
 		{Name: "helper"},
@@ -324,7 +324,7 @@ func TestFunctionHighlightsAndFilters(t *testing.T) {
 	for name, snippets := range map[string][]string{
 		"main":        {`class="badge badge-entry"`, `class="tok-type">int</span>`, `class="tok-num">0x2a</span>`, `class="tok-fn" href="/payload/`, `name=helper&amp;session=two">helper</a>`},
 		"worker_deep": {`class="badge badge-external" title="socket"`, "External or notable calls", "<li><code>socket</code></li>", `class="badge badge-deep"`},
-		"worker_note": {`class="badge badge-strings"`, "Notable strings and comments", "<li><code>readable &lt;img src=x&gt;</code></li>"},
+		"worker_note": {`class="badge badge-strings"`, "Notable strings and comments", "<li><code>https://example.test &lt;img src=x&gt;</code></li>"},
 	} {
 		rec := h.do("GET", functionURL(sha, name, "two"), nil)
 		body := rec.Body.String()
@@ -332,6 +332,21 @@ func TestFunctionHighlightsAndFilters(t *testing.T) {
 			if rec.Code != http.StatusOK || !strings.Contains(body, snippet) || strings.Contains(body, "<img") {
 				t.Errorf("%s: missing %q or unsafe HTML in status %d", name, snippet, rec.Code)
 			}
+		}
+	}
+}
+
+func TestTruncatedELFStatusPreservesFunctionView(t *testing.T) {
+	h := newHarness(t, fakeStore{functions: []storage.Function{
+		{Name: "FUN_401000", Code: "void FUN_401000(void) {}", SymbolSource: "truncated_elf"},
+	}}, nil)
+	h.signIn(t)
+	for _, path := range []string{"/payload/" + sha, functionURL(sha, "FUN_401000", "")} {
+		rec := h.do("GET", path, nil)
+		body := rec.Body.String()
+		if rec.Code != http.StatusOK || !strings.Contains(body, "Truncated ELF capture — ELF data extends past EOF; partial decompilation only.") ||
+			!strings.Contains(body, "FUN_401000") || strings.Contains(body, "Recovered Go symbol") {
+			t.Errorf("unexpected truncated capture response for %s: %d %s", path, rec.Code, body)
 		}
 	}
 }
