@@ -176,12 +176,28 @@ AI questions are off until `crawler_browser_ai_enabled: true` and
 `crawler_browser_llm_api_key` are in the operator vault. The key is stored only
 as a host-encrypted systemd credential. Override
 `crawler_browser_llm_endpoint`, `crawler_browser_llm_model` and
-`crawler_browser_ai_daily_token_budget` as needed. The browser's daily cap is
+`crawler_browser_ai_daily_token_budget` as needed (the endpoint must be HTTPS
+on `openrouter.ai`). Per-function AI notes are generated only on request, share
+the browser's daily cap with questions, and are cached by function code and
+model. Functions classified as Go standard library are labelled but can still
+get notes on demand. AI suggestions are
+shown separately and never replace recovered symbols. The browser's cap is
 kept in the database and is separate from the worker's.
 
-Function navigation needs the `crawler/sandbox-ghidra:12.2-2` image on the
-worker. To index binaries analyzed earlier, run once on the worker, with the
-worker's `DATABASE_URL`, S3 flags and credentials:
+Recovered Go names, packages and locations need the
+`crawler/sandbox-ghidra:12.2-4` image on the worker. Build it from the release
+checkout with
+`docker build --platform linux/amd64 --target ghidra -t crawler/sandbox-ghidra:12.2-4 sandbox`.
+If building off-host, transfer it with
+`docker save crawler/sandbox-ghidra:12.2-4` and `docker load` on the worker.
+Build the matching binaries with `go build -o bin/worker ./cmd/worker` and
+`go build -o bin/browser ./cmd/browser`, then update the existing
+`crawler_go_binaries` paths and run the site playbook for the worker and
+platform. It restarts `crawler-worker` and `crawler-browser` when their binaries
+change; service startup applies database migrations.
+
+To index unindexed binaries, run once on the worker with its usual
+`DATABASE_URL`, S3 flags and credentials:
 
 ```sh
 systemd-run --wait --pipe -p DynamicUser=yes -p SupplementaryGroups=docker \
@@ -192,6 +208,12 @@ systemd-run --wait --pipe -p DynamicUser=yes -p SupplementaryGroups=docker \
   -p LoadCredentialEncrypted=shipper-key:/etc/credstore.encrypted/crawler-worker-shipper-key \
   /usr/local/bin/crawler-worker -sandbox -backfill-functions -s3-endpoint=<endpoint> -s3-region=fsn1 -s3-bucket=crawler-artifacts
 ```
+
+To refresh an already indexed binary, repeat the command with
+`-function-payload-prefix=<unique 12–64 character SHA-256 prefix>`. For the
+captured Go miners, run it once with `-function-payload-prefix=552effeb9483`
+and once with `-function-payload-prefix=ef1ef1954560`. The previous index
+stays available if the sandbox cannot export replacement functions.
 
 ## Verify before considering sensor rollout
 

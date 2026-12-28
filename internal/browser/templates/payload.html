@@ -6,11 +6,13 @@
 <section>
 {{if .Total}}
 {{if .Reconstructed}}<p><em>Functions reconstructed from the stored decompiler text; addresses and calls may be incomplete.</em></p>{{end}}
-<form method="get" action="/payload/{{.Payload.SHA256}}"><input type="hidden" name="session" value="{{.Session}}"><input name="q" value="{{.Query}}" placeholder="search functions"> <button>Search</button> {{len .Functions}} of {{.Total}} functions</form>
+<form method="get" action="/payload/{{.Payload.SHA256}}"><input type="hidden" name="session" value="{{.Session}}"><input name="q" value="{{.Query}}" placeholder="search name or package"> <button>Search</button> {{len .Functions}} of {{.Total}} functions</form>
 <table>
-<tr><th>Function</th><th>Address</th><th>Calls</th></tr>
-{{$sha := .Payload.SHA256}}{{$session := .Session}}{{range .Functions}}<tr><td><a href="{{functionURL $sha .Name $session}}">{{.Name}}</a></td><td>{{.Address}}</td><td>{{len .Callees}}</td></tr>
-{{else}}<tr><td colspan="3">No function matches.</td></tr>{{end}}
+<tr><th>Function</th><th>Go package</th><th>Address</th><th>Calls</th></tr>
+{{$sha := .Payload.SHA256}}{{$session := .Session}}{{range .Functions}}
+<tr><td><a href="{{functionURL $sha .Name $session}}">{{if .RecoveredName}}{{.RecoveredName}}{{else}}{{.Name}}{{end}}</a></td>
+<td>{{.Package}}{{if .StandardLibrary}} <small>· standard library</small>{{end}}</td><td>{{.Address}}</td><td>{{len .Callees}}</td></tr>
+{{else}}<tr><td colspan="4">No function matches.</td></tr>{{end}}
 </table>
 {{else if .Code}}
 {{if .Archive}}<p>{{len .Archive}} decompiled files:</p>

@@ -53,11 +53,12 @@ type Config struct {
 	Store Store
 	Auth  Authenticator
 	// Asker is nil when AI questions are not configured.
-	Asker  Asker
-	Model  string
-	User   string
-	Logger *slog.Logger
-	Now    func() time.Time
+	Asker       Asker
+	Annotations AnnotationStore
+	Model       string
+	User        string
+	Logger      *slog.Logger
+	Now         func() time.Time
 }
 
 type server struct {
@@ -92,6 +93,9 @@ type page struct {
 	SelectedCode, SelectedLines    string
 	Quoted                         selection
 	Callees, Callers               []link
+	Annotation                     *storage.FunctionAnnotation
+	CanAnnotate                    bool
+	AnnotationError                string
 }
 
 func functionURL(sha, name, session string) string {
@@ -137,6 +141,7 @@ func NewHandler(cfg Config) (http.Handler, error) {
 	mux.HandleFunc("GET /payload/{sha}", s.private(s.payload))
 	mux.HandleFunc("GET /payload/{sha}/function", s.private(s.function))
 	mux.HandleFunc("POST /payload/{sha}/ask", s.private(s.ask))
+	mux.HandleFunc("POST /payload/{sha}/annotate", s.private(s.annotate))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
@@ -338,7 +343,10 @@ func (s *server) payload(w http.ResponseWriter, r *http.Request) {
 func (s *server) renderPayload(w http.ResponseWriter, status int, data page) {
 	if query := strings.ToLower(data.Query); query != "" {
 		data.Functions = slices.DeleteFunc(slices.Clone(data.Functions), func(f storage.Function) bool {
-			return !strings.Contains(strings.ToLower(f.Name), query) && !strings.Contains(strings.ToLower(f.Address), query)
+			return !strings.Contains(strings.ToLower(f.Name), query) &&
+				!strings.Contains(strings.ToLower(f.Address), query) &&
+				!strings.Contains(strings.ToLower(f.RecoveredName), query) &&
+				!strings.Contains(strings.ToLower(f.Package), query)
 		})
 	}
 	s.render(w, status, "payload.html", data)
@@ -366,7 +374,7 @@ func selectFunction(data *page, name string) bool {
 	return true
 }
 
-var identifier = regexp.MustCompile(`[A-Za-z_~][A-Za-z0-9_]*`)
+var identifier = regexp.MustCompile(`(?:[A-Za-z0-9_~.-]+/)*(?:[A-Za-z_~][A-Za-z0-9_~-]*\.)*[A-Za-z_~][A-Za-z0-9_~]*(?:\.(?:\(\*[A-Za-z_][A-Za-z0-9_]*\)\.)?[A-Za-z_~][A-Za-z0-9_~]*|:[A-Za-z_~][A-Za-z0-9_~]*)*`)
 
 func linkCode(code, self string, urls map[string]string) []segment {
 	var out []segment
@@ -387,6 +395,11 @@ func (s *server) function(w http.ResponseWriter, r *http.Request) {
 		err = storage.ErrNotFound
 	}
 	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	_, key := annotationInput(data.Selected, s.Model)
+	if err := s.loadAnnotation(r.Context(), &data, key); err != nil {
 		s.fail(w, err)
 		return
 	}
@@ -433,6 +446,11 @@ func (s *server) ask(w http.ResponseWriter, r *http.Request) {
 	}
 	if data.Selected == nil {
 		s.renderPayload(w, status, data)
+		return
+	}
+	_, key := annotationInput(data.Selected, s.Model)
+	if err := s.loadAnnotation(r.Context(), &data, key); err != nil {
+		s.fail(w, err)
 		return
 	}
 	s.render(w, status, "function.html", data)

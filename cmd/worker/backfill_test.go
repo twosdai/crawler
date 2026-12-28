@@ -14,12 +14,7 @@ import (
 )
 
 type backfillFake struct {
-	hashes []string
-	saved  map[string]int
-}
-
-func (f *backfillFake) PayloadsWithoutFunctions(context.Context) ([]string, error) {
-	return f.hashes, nil
+	saved map[string]int
 }
 
 func (f *backfillFake) SavePayloadFunctions(_ context.Context, sha string, functions []storage.Function) error {
@@ -41,8 +36,8 @@ func (f *backfillFake) Decompile(context.Context, pipeline.PayloadFormat, string
 func TestBackfillSkipsFailuresAndIndexesTheRest(t *testing.T) {
 	digest := sha256.Sum256([]byte("\x7fELFdata"))
 	good := hex.EncodeToString(digest[:])
-	fake := &backfillFake{hashes: []string{"missing", "mismatch", good}, saved: map[string]int{}}
-	err := backfillFunctions(context.Background(), fake, fake, fake, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	fake := &backfillFake{saved: map[string]int{}}
+	err := backfillFunctions(context.Background(), fake, fake, fake, slog.New(slog.NewTextHandler(io.Discard, nil)), []string{"missing", "mismatch", good})
 	if err == nil || len(fake.saved) != 1 || fake.saved[good] != 1 {
 		t.Fatalf("saved = %v, err = %v", fake.saved, err)
 	}
