@@ -64,6 +64,7 @@ func TestFunctionHighlightNotableText(t *testing.T) {
 /* WARNING: Ignore this noisy decompiler note */
 "%s\n"; "%010d"; "\n"; "none"; 'a'; "hello\x01world";
 "some readable text"; "generic diagnostics"; "user has logged in";
+"runtimeallocschedulertracebacknetworkpoller";
 // another readable comment
 "https://example.test/test"; "/opt/demo"; "8.8.8.8"; "curl";
 /* generic diagnostics */
@@ -71,12 +72,24 @@ func TestFunctionHighlightNotableText(t *testing.T) {
 "unfinished\"
 `
 	got := scanFunctionCode(code, "elf").examples
-	want := []string{"https://example.test/test", "/opt/demo", "8.8.8.8", "curl", "some readable text"}
+	want := []string{"https://example.test/test", "/opt/demo", "8.8.8.8", "curl"}
 	if !slices.Equal(got, want) {
 		t.Errorf("notable = %q; want %q", got, want)
 	}
-	if got := scanFunctionCode("// explain what to display\n/* explain what to display */\n\"%08x\\n\";\n\"broken\\\"\n", "elf").examples; !slices.Equal(got, []string{"explain what to display"}) {
+	if got := scanFunctionCode("// wget pool.example.test\n/* wget pool.example.test */\n\"node.example.test\";\n\"%08x\\n\";\n\"broken\\\"\n", "elf").examples; !slices.Equal(got, []string{"wget pool.example.test", "node.example.test"}) {
 		t.Errorf("comment deduplication and malformed quotes: %q", got)
+	}
+}
+
+func TestFunctionHighlightUnindexedCalls(t *testing.T) {
+	f := storage.Function{Name: "caller", Callees: []string{"FUN_1000", "thunk_FUN_2000", "LAB_3000", "DAT_4000", "SUB_5000"}}
+	if got := highlightFunction(f, nil, "elf").External; len(got) != 0 {
+		t.Errorf("synthetic callees counted as external: %v", got)
+	}
+	f.Callees = append(f.Callees, "getaddrinfo")
+	f.Code = "syscall(3);"
+	if got := highlightFunction(f, nil, "elf").External; !slices.Equal(got, []string{"getaddrinfo", "syscall"}) {
+		t.Errorf("external = %v; want getaddrinfo and syscall", got)
 	}
 }
 

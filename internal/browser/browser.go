@@ -29,6 +29,12 @@ var selectScript []byte
 var pages = template.Must(template.New("").Funcs(template.FuncMap{
 	"functionURL": functionURL,
 	"sessionURL":  sessionURL,
+	"symbolMethod": func(source string) string {
+		if source == pipeline.TruncatedELF {
+			return ""
+		}
+		return strings.TrimPrefix(source, pipeline.TruncatedELF+": ")
+	},
 }).ParseFS(templateFS, "templates/*.html"))
 
 const (
@@ -84,6 +90,7 @@ type page struct {
 	Total                          int
 	PrevPage, NextPage             int
 	Reconstructed                  bool
+	TruncatedELF                   bool
 	Selected                       *storage.Function
 	Code                           []codeLine
 	Sessions                       []storage.SessionSummary
@@ -319,6 +326,15 @@ func (s *server) load(r *http.Request) (page, error) {
 		return page{}, err
 	}
 	data := page{Title: sha[:12], LoggedIn: true, Payload: payload, Functions: functions}
+	data.TruncatedELF = slices.ContainsFunc(functions, func(f storage.Function) bool {
+		return f.SymbolSource == pipeline.TruncatedELF || strings.HasPrefix(f.SymbolSource, pipeline.TruncatedELF+": ")
+	})
+	if summary, ok := strings.CutPrefix(payload.DecompiledSummary, pipeline.TruncatedELFSummaryPrefix); payload.FileType == "elf" && ok {
+		payloadCopy := *payload
+		payloadCopy.DecompiledSummary = summary
+		payload = &payloadCopy
+		data.Payload, data.TruncatedELF = payload, true
+	}
 	if len(functions) == 0 && slices.Contains([]string{"elf", "pe", "macho"}, payload.FileType) {
 		data.Functions = pipeline.ParseDecompiledC(payload.DecompiledSummary)
 		data.Reconstructed = len(data.Functions) > 0

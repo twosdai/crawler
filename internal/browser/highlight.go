@@ -132,7 +132,8 @@ func highlightFunction(f storage.Function, index map[string]int, fileType string
 		if local {
 			internal++
 		}
-		if !trivialCall(name) && (!local || interestingCall(name)) {
+		if !hasPrefix(name, "FUN_", "thunk_FUN_", "LAB_", "DAT_", "SUB_") &&
+			!trivialCall(name) && (!local || interestingCall(name)) {
 			h.External = append(h.External, name)
 		}
 	}
@@ -200,7 +201,6 @@ type codeHighlights struct {
 func scanFunctionCode(code, fileType string) codeHighlights {
 	lang := codeSyntax(fileType)
 	var info codeHighlights
-	var notable, readable []string
 	for at := 0; at < len(code); {
 		size, class, _ := lang.token(code, at, "", nil)
 		start := at
@@ -216,19 +216,11 @@ func scanFunctionCode(code, fileType string) codeHighlights {
 			info.syscall = info.syscall || text == "syscall" && !memberAccessBefore(code[:start])
 		case tokString, tokComment:
 			example := notableText(text, class)
-			if example == "" || slices.Contains(notable, example) || slices.Contains(readable, example) {
-				continue
-			}
-			if highInterestText(example) {
-				if len(notable) < 5 {
-					notable = append(notable, example)
-				}
-			} else if len(readable) < 5 {
-				readable = append(readable, example)
+			if example != "" && len(info.examples) < 5 && !slices.Contains(info.examples, example) {
+				info.examples = append(info.examples, example)
 			}
 		}
 	}
-	info.examples = append(notable, readable[:min(len(readable), 5-len(notable))]...)
 	return info
 }
 
@@ -255,14 +247,12 @@ func notableText(text, class string) string {
 	if len(text) < 4 || formatOnly.MatchString(text) {
 		return ""
 	}
-	var letters bool
 	for _, c := range text {
 		if (c < ' ' || c > '~') && c != '\t' && c != '\r' && c != '\n' {
 			return ""
 		}
-		letters = letters || 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z'
 	}
-	if !highInterestText(text) && (len(text) < 8 || !letters) {
+	if !highInterestText(text) {
 		return ""
 	}
 	text = strings.Join(strings.Fields(text), " ")
@@ -272,8 +262,9 @@ func notableText(text, class string) string {
 	return text
 }
 
-var interestText = regexp.MustCompile(`(?i)(://|(?:^|\s)(?:[/~]|[a-z]:\\)\S|\b(?:stratum|xmrig|monero|mining|miner|botnet|c2|curl|wget|bash|sh|chmod|powershell)\b)`)
+var interestText = regexp.MustCompile(`(?i)(\b[a-z][a-z0-9+.-]*://[^\s/]+|(?:^|\s)(?:[/~]|[a-z]:\\)\S|\b(?:stratum|pool|xmrig|monero|mining|miner|botnet|c2|curl|wget|bash|sh|chmod|powershell)\b)`)
+var domainText = regexp.MustCompile(`(?i)(?:^|[\s:/@=])(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}(?:$|[\s:/?#])`)
 
 func highInterestText(text string) bool {
-	return interestText.MatchString(text) || net.ParseIP(text) != nil
+	return interestText.MatchString(text) || domainText.MatchString(text) || net.ParseIP(text) != nil
 }

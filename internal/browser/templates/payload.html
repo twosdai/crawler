@@ -1,5 +1,6 @@
 {{template "head" .}}
 <h2>{{.Payload.SHA256}}</h2>
+{{template "capture-status" .}}
 <p>{{.Payload.FileType}} · {{.Payload.SizeBytes}} bytes{{range .Payload.YARAHits}} · {{.}}{{end}} · seen in {{len .Payload.Attacks}} session(s)</p>
 <div class="columns">
 {{template "files" .}}
@@ -35,3 +36,4 @@
 </aside>
 </div>
 {{template "foot" .}}
+{{define "capture-status"}}{{if .TruncatedELF}}<p>Truncated ELF capture — ELF data extends past EOF; partial decompilation only.</p>{{end}}{{end}}

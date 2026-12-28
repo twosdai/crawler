@@ -2,12 +2,23 @@ package pipeline
 
 import (
 	"context"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/twosdai/crawler/internal/storage"
 )
+
+func TestDatabaseFunctionsPreservesSymbolMetadata(t *testing.T) {
+	in := storage.Function{Name: "main", SymbolSource: TruncatedELF + ": Ghidra", RecoveredName: "main.main",
+		Package: "main", SourceFile: "main.go", SourceLine: 4, StandardLibrary: true, Callees: []string{"foo\x00"}}
+	want := in
+	want.Callees = []string{"foo\uFFFD"}
+	if got := databaseFunctions([]storage.Function{in}); !reflect.DeepEqual(got, []storage.Function{want}) || in.Callees[0] != "foo\x00" {
+		t.Fatalf("database functions = %+v; want %+v without modifying input", got, want)
+	}
+}
 
 func TestToAttackReport(t *testing.T) {
 	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)

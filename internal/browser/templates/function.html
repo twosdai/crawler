@@ -1,9 +1,10 @@
 {{template "head" .}}
 <p><a href="/payload/{{.Payload.SHA256}}{{if .Session}}?session={{.Session}}{{end}}">← {{.Payload.SHA256}}</a></p>
 <h2>{{if .Selected.RecoveredName}}{{.Selected.RecoveredName}}{{else}}{{.Selected.Name}}{{end}} <small>{{.Selected.Address}}</small></h2>
+{{template "capture-status" .}}
 {{template "badges" .Highlights}}
 {{with .Selected}}{{if .RecoveredName}}
-<p>Recovered Go symbol{{if .SymbolSource}} · {{.SymbolSource}}{{end}}{{if .Package}} · package <code>{{.Package}}</code>{{end}}{{if .StandardLibrary}} · standard library{{else if .Package}} · application / dependency{{end}}{{if .SourceFile}} · <code>{{.SourceFile}}{{if .SourceLine}}:{{.SourceLine}}{{end}}</code>{{end}}</p>
+<p>Recovered Go symbol{{with symbolMethod .SymbolSource}} · {{.}}{{end}}{{if .Package}} · package <code>{{.Package}}</code>{{end}}{{if .StandardLibrary}} · standard library{{else if .Package}} · application / dependency{{end}}{{if .SourceFile}} · <code>{{.SourceFile}}{{if .SourceLine}}:{{.SourceLine}}{{end}}</code>{{end}}</p>
 {{end}}{{end}}
 <div class="columns">
 {{template "files" .}}

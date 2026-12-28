@@ -91,9 +91,13 @@ func ToAttackReport(report PipelineReport, job AnalysisJob, region string) (stor
 		for i, match := range payload.RuleMatches {
 			ruleMatches[i] = databaseText(match)
 		}
+		summary := databaseText(payload.DecompiledCode)
+		if payload.TruncatedELF && summary != "" {
+			summary = TruncatedELFSummaryPrefix + summary
+		}
 		result.Payloads = append(result.Payloads, storage.PayloadDetail{
 			Payload:           storage.Payload{SHA256: payload.SHA256, SizeBytes: payload.SizeBytes, FileType: string(payload.Format)},
-			DecompiledSummary: databaseText(payload.DecompiledCode), YARAHits: ruleMatches,
+			DecompiledSummary: summary, YARAHits: ruleMatches,
 			Functions: databaseFunctions(payload.Functions),
 		})
 	}
@@ -119,7 +123,11 @@ func databaseFunctions(functions []storage.Function) []storage.Function {
 		for j, callee := range f.Callees {
 			callees[j] = databaseText(callee)
 		}
-		out[i] = storage.Function{Name: databaseText(f.Name), Address: databaseText(f.Address), Callees: callees, Code: databaseText(f.Code)}
+		f.Name, f.Address, f.Code = databaseText(f.Name), databaseText(f.Address), databaseText(f.Code)
+		f.RecoveredName, f.Package = databaseText(f.RecoveredName), databaseText(f.Package)
+		f.SourceFile, f.SymbolSource = databaseText(f.SourceFile), databaseText(f.SymbolSource)
+		f.Callees = callees
+		out[i] = f
 	}
 	return out
 }
