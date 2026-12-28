@@ -34,6 +34,14 @@ type annotationAsker struct {
 	err   error
 }
 
+func TestParseAnnotationMatchesWholeLocalNames(t *testing.T) {
+	f := &storage.Function{Code: "iVar10 = iVar2 + 1;"}
+	a, err := parseAnnotation(`{"summary":"Updates a value.","locals":{"iVar1":"old","iVar2":"value"}}`, f)
+	if err != nil || len(a.Locals) != 1 || a.Locals["iVar2"] != "value" {
+		t.Fatalf("locals = %v, error = %v", a.Locals, err)
+	}
+}
+
 func (a *annotationAsker) CompleteText(_ context.Context, _ string, input []byte, _ int) (string, error) {
 	a.calls++
 	a.input = string(input)

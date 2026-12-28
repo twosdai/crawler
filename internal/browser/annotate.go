@@ -24,6 +24,7 @@ type AnnotationStore interface {
 var (
 	autoName = regexp.MustCompile(`^(?:thunk_)?FUN_[0-9a-fA-F]+(?:[@#].+)?$`)
 	cName    = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]{0,63}$`)
+	cWord    = regexp.MustCompile(`[a-zA-Z0-9_]+`)
 )
 
 func annotationInput(f *storage.Function, model string) ([]byte, string) {
@@ -68,8 +69,12 @@ func parseAnnotation(raw string, f *storage.Function) (storage.FunctionAnnotatio
 	if len(result.Locals) > 5 {
 		result.Locals = nil
 	}
+	words := make(map[string]bool)
+	for _, word := range cWord.FindAllString(f.Code, -1) {
+		words[word] = true
+	}
 	for from, to := range result.Locals {
-		if !cName.MatchString(from) || !cName.MatchString(to) || from == to || !strings.Contains(f.Code, from) {
+		if !cName.MatchString(from) || !cName.MatchString(to) || from == to || !words[from] {
 			delete(result.Locals, from)
 		}
 	}
