@@ -1,6 +1,7 @@
 {{template "head" .}}
 <p><a href="/payload/{{.Payload.SHA256}}{{if .Session}}?session={{.Session}}{{end}}">← {{.Payload.SHA256}}</a></p>
 <h2>{{if .Selected.RecoveredName}}{{.Selected.RecoveredName}}{{else}}{{.Selected.Name}}{{end}} <small>{{.Selected.Address}}</small></h2>
+{{template "badges" .Highlights}}
 {{with .Selected}}{{if .RecoveredName}}
 <p>Recovered Go symbol{{if .SymbolSource}} · {{.SymbolSource}}{{end}}{{if .Package}} · package <code>{{.Package}}</code>{{end}}{{if .StandardLibrary}} · standard library{{else if .Package}} · application / dependency{{end}}{{if .SourceFile}} · <code>{{.SourceFile}}{{if .SourceLine}}:{{.SourceLine}}{{end}}</code>{{end}}</p>
 {{end}}{{end}}
@@ -26,6 +27,10 @@
 </form>
 {{end}}{{end}}{{end}}
 {{template "ask" .}}
+{{with .Highlights.External}}<h3>External or notable calls</h3>
+<ul class="highlight-details">{{range .}}<li><code>{{.}}</code></li>{{end}}</ul>{{end}}
+{{with .Highlights.Notable}}<h3>Notable strings and comments</h3>
+<ul class="highlight-details">{{range .}}<li><code>{{.}}</code></li>{{end}}</ul>{{end}}
 <h3>Calls</h3>
 <ul>{{range .Callees}}<li>{{if .URL}}<a href="{{.URL}}">{{.Name}}</a>{{else}}{{.Name}}{{end}}</li>{{else}}<li>none</li>{{end}}</ul>
 <h3>Called by</h3>

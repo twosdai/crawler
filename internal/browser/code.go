@@ -24,7 +24,7 @@ func numberLines(segments []segment) []codeLine {
 			}
 			if text != "" {
 				last := &lines[len(lines)-1]
-				last.Segments = append(last.Segments, segment{text, part.URL})
+				last.Segments = append(last.Segments, segment{Text: text, URL: part.URL, Class: part.Class})
 			}
 		}
 	}
@@ -76,7 +76,7 @@ func (p *page) selectListing(file string) {
 		p.File = p.Archive[index].Name
 	}
 	if text := p.listing(); text != "" {
-		p.Code = numberLines([]segment{{Text: text}})
+		p.Code = numberLines(highlightCode(text, p.Payload.FileType, "", nil))
 	}
 }
 

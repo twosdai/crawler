@@ -23,12 +23,13 @@ var sha = strings.Repeat("a", 64)
 
 func TestLinkCodeGoSymbols(t *testing.T) {
 	const name = "github.com/a-b/c.(*T).M"
-	got := linkCode("func(){ "+name+"(); helper()-other(); }", "", map[string]string{
+	got := highlightCode("func(){ "+name+"(); helper()-other(); }", "elf", "", map[string]string{
 		name: "/method", "helper": "/helper", "other": "/other",
 	})
 	want := []segment{
-		{Text: "func(){ "}, {name, "/method"}, {Text: "(); "}, {"helper", "/helper"},
-		{Text: "()-"}, {"other", "/other"}, {Text: "(); }"},
+		{Text: "func", Class: tokFunc}, {Text: "(){ "}, {Text: name, URL: "/method", Class: tokFunc},
+		{Text: "(); "}, {Text: "helper", URL: "/helper", Class: tokFunc},
+		{Text: "()-"}, {Text: "other", URL: "/other", Class: tokFunc}, {Text: "(); }"},
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("segments = %#v, want %#v", got, want)
@@ -265,6 +266,83 @@ func TestFunctionNavigationAndSearch(t *testing.T) {
 	for _, path := range []string{functionURL(sha, "nope", ""), "/payload/" + strings.Repeat("b", 64), "/payload/xyz", "/payload/" + sha + "/raw"} {
 		if rec := h.do("GET", path, nil); rec.Code != http.StatusNotFound {
 			t.Errorf("%s = %d", path, rec.Code)
+		}
+	}
+}
+
+func TestFunctionHighlightsAndFilters(t *testing.T) {
+	functions := []storage.Function{
+		{Name: "plain"},
+		{Name: "worker_tied", Callees: []string{"open"}},
+		{Name: "worker_external", Callees: []string{"connect"}},
+		{Name: "worker_deep", Code: strings.Repeat("x++;\n", 35) + "for (;;) {}", Callees: []string{"plain", "socket"}},
+		{Name: "worker_note", Code: `log("readable <img src=x>");`},
+		{Name: "socket"},
+		{Name: "main", Code: "int main(void) { helper(); return 0x2a; }"},
+		{Name: "helper"},
+	}
+	h := newHarness(t, fakeStore{functions: functions, attacks: []storage.Attack{{ID: "one"}, {ID: "two"}}}, nil)
+	h.signIn(t)
+	path := "/payload/" + sha + "?session=two"
+	body := h.do("GET", path, nil).Body.String()
+	previous := -1
+	for _, name := range []string{"main", "worker_deep", "worker_tied", "worker_external", "worker_note", "plain", "socket", "helper"} {
+		at := strings.Index(body, "name="+name+"&amp;session=two")
+		if at <= previous {
+			t.Fatalf("missing or out of order: %s", name)
+		}
+		previous = at
+	}
+
+	for _, tc := range []struct{ filter, query, count, match string }{
+		{"entry", "", "1", "main"},
+		{"external", "worker", "3", "worker_deep"},
+		{"strings", "", "1", "worker_note"},
+		{"deep", "", "1", "worker_deep"},
+		{"highlighted", "", "5", "main"},
+		{"all", "", "8", "plain"},
+		{"invalid", "", "8", "plain"},
+		{"entry", "worker", "0", ""},
+	} {
+		t.Run(tc.filter+"/"+tc.query, func(t *testing.T) {
+			rec := h.do("GET", path+"&filter="+tc.filter+"&q="+tc.query, nil)
+			body := rec.Body.String()
+			if rec.Code != http.StatusOK || !strings.Contains(body, tc.count+" of 8 functions") ||
+				!strings.Contains(body, `name="q" value="`+tc.query+`"`) ||
+				!strings.Contains(body, `name="session" value="two"`) {
+				t.Fatalf("filter response = %d: %s", rec.Code, body)
+			}
+			if tc.match == "" && !strings.Contains(body, "No function matches.") ||
+				tc.match != "" && !strings.Contains(body, "name="+tc.match+"&amp;session=two") {
+				t.Errorf("missing result for %+v", tc)
+			}
+			if tc.filter != "all" && tc.filter != "invalid" && !strings.Contains(body, `value="`+tc.filter+`" selected`) {
+				t.Errorf("filter %s is not selected", tc.filter)
+			}
+		})
+	}
+	for name, snippets := range map[string][]string{
+		"main":        {`class="badge badge-entry"`, `class="tok-type">int</span>`, `class="tok-num">0x2a</span>`, `class="tok-fn" href="/payload/`, `name=helper&amp;session=two">helper</a>`},
+		"worker_deep": {`class="badge badge-external" title="socket"`, "External or notable calls", "<li><code>socket</code></li>", `class="badge badge-deep"`},
+		"worker_note": {`class="badge badge-strings"`, "Notable strings and comments", "<li><code>readable &lt;img src=x&gt;</code></li>"},
+	} {
+		rec := h.do("GET", functionURL(sha, name, "two"), nil)
+		body := rec.Body.String()
+		for _, snippet := range snippets {
+			if rec.Code != http.StatusOK || !strings.Contains(body, snippet) || strings.Contains(body, "<img") {
+				t.Errorf("%s: missing %q or unsafe HTML in status %d", name, snippet, rec.Code)
+			}
+		}
+	}
+}
+
+func TestScriptListingSyntax(t *testing.T) {
+	h := newHarness(t, fakeStore{fileType: "bash", summary: "# Header\nif true; then echo \"example\"; fi\n"}, nil)
+	h.signIn(t)
+	rec := h.do("GET", "/payload/"+sha, nil)
+	for _, snippet := range []string{`class="tok-com"># Header</span>`, `class="tok-kw">then</span>`, `class="tok-str">&#34;example&#34;</span>`} {
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), snippet) {
+			t.Errorf("missing %q in response %d", snippet, rec.Code)
 		}
 	}
 }

@@ -12,9 +12,24 @@ a { color: #6cb6ff; }
 table { border-collapse: collapse; width: 100%; }
 th, td { text-align: left; padding: 4px 10px 4px 0; border-bottom: 1px solid #2a313b; overflow-wrap: anywhere; }
 pre { background: #0b0d10; padding: 12px; overflow: auto; border-radius: 6px; }
+.tok-com { color: #8b98a7; }
+.tok-str { color: #abd790; }
+.tok-pre { color: #f2b880; }
+.tok-num { color: #e6b7ff; }
+.tok-kw { color: #ff929a; }
+.tok-type { color: #75d4d4; }
+.tok-fn { color: #9ac8ff; }
 .answer { white-space: pre-wrap; background: #16261c; padding: 12px; border-radius: 6px; }
 .error { color: #ff8f8f; }
-input, textarea, button { font: inherit; background: #0b0d10; color: inherit; border: 1px solid #3a4350; border-radius: 4px; padding: 6px; }
+input, textarea, button, select { font: inherit; background: #0b0d10; color: inherit; border: 1px solid #3a4350; border-radius: 4px; padding: 6px; }
+.badges { display: inline-flex; flex-wrap: wrap; gap: 4px; margin: 2px 0 2px 8px; }
+h2 + .badges { margin: 0 0 8px; }
+.badge { border-radius: 999px; padding: 1px 8px; font-size: 0.85em; white-space: nowrap; }
+.badge-entry { background: #233f59; color: #b6dfff; }
+.badge-external { background: #543522; color: #ffd2a0; }
+.badge-strings { background: #214837; color: #a9ecc7; }
+.badge-deep { background: #463457; color: #eac9ff; }
+.highlight-details { margin-top: -0.5em; padding-left: 20px; }
 textarea { width: 100%; box-sizing: border-box; }
 .columns { display: flex; gap: 20px; align-items: flex-start; }
 .columns > section { flex: 1; min-width: 0; }
@@ -44,7 +59,9 @@ summary { cursor: pointer; font-weight: bold; font-size: 1.15em; }
 </html>
 {{end}}
 
-{{define "code"}}<pre id="code">{{range .Code}}<span class="line" data-line="{{.Number}}">{{range .Segments}}{{if .URL}}<a href="{{.URL}}">{{.Text}}</a>{{else}}{{.Text}}{{end}}{{end}}
+{{define "badges"}}{{with .Badges}}<span class="badges">{{range .}}<span class="badge badge-{{.Kind}}" title="{{.Detail}}">{{.Label}}</span>{{end}}</span>{{end}}{{end}}
+
+{{define "code"}}<pre id="code">{{range .Code}}<span class="line" data-line="{{.Number}}">{{range .Segments}}{{if .URL}}<a{{if .Class}} class="{{.Class}}"{{end}} href="{{.URL}}">{{.Text}}</a>{{else if .Class}}<span class="{{.Class}}">{{.Text}}</span>{{else}}{{.Text}}{{end}}{{end}}
 </span>{{end}}</pre>
 {{if .AIEnabled}}<div id="selection-menu" hidden>
 <button type="button" id="selection-toggle" aria-haspopup="true" aria-expanded="false">AI Actions ▾</button>

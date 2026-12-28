@@ -6,11 +6,20 @@
 <section>
 {{if .Total}}
 {{if .Reconstructed}}<p><em>Functions reconstructed from the stored decompiler text; addresses and calls may be incomplete.</em></p>{{end}}
-<form method="get" action="/payload/{{.Payload.SHA256}}"><input type="hidden" name="session" value="{{.Session}}"><input name="q" value="{{.Query}}" placeholder="search name or package"> <button>Search</button> {{len .Functions}} of {{.Total}} functions</form>
+<form method="get" action="/payload/{{.Payload.SHA256}}"><input type="hidden" name="session" value="{{.Session}}"><input name="q" value="{{.Query}}" placeholder="search name or package">
+<select name="filter" aria-label="Filter functions">
+<option value="all">All functions</option>
+<option value="highlighted"{{if eq .Filter "highlighted"}} selected{{end}}>Highlighted</option>
+<option value="entry"{{if eq .Filter "entry"}} selected{{end}}>Entry point</option>
+<option value="external"{{if eq .Filter "external"}} selected{{end}}>External calls</option>
+<option value="strings"{{if eq .Filter "strings"}} selected{{end}}>Notable strings</option>
+<option value="deep"{{if eq .Filter "deep"}} selected{{end}}>Deeper work</option>
+</select>
+<button>Search</button> {{len .FunctionRows}} of {{.Total}} functions</form>
 <table>
 <tr><th>Function</th><th>Go package</th><th>Address</th><th>Calls</th></tr>
-{{$sha := .Payload.SHA256}}{{$session := .Session}}{{range .Functions}}
-<tr><td><a href="{{functionURL $sha .Name $session}}">{{if .RecoveredName}}{{.RecoveredName}}{{else}}{{.Name}}{{end}}</a></td>
+{{$sha := .Payload.SHA256}}{{$session := .Session}}{{range .FunctionRows}}
+<tr><td><a href="{{functionURL $sha .Name $session}}">{{if .RecoveredName}}{{.RecoveredName}}{{else}}{{.Name}}{{end}}</a>{{template "badges" .Highlights}}</td>
 <td>{{.Package}}{{if .StandardLibrary}} <small>· standard library</small>{{end}}</td><td>{{.Address}}</td><td>{{len .Callees}}</td></tr>
 {{else}}<tr><td colspan="4">No function matches.</td></tr>{{end}}
 </table>

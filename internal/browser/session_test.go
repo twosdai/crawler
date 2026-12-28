@@ -48,11 +48,11 @@ func TestArchiveFiles(t *testing.T) {
 	h := newHarness(t, store, asker)
 	h.signIn(t)
 	body := h.do("GET", "/payload/"+sha, nil).Body.String()
-	if !strings.Contains(body, "2 decompiled files") || !strings.Contains(body, "class A") || strings.Contains(body, "class B") {
+	if !strings.Contains(body, "2 decompiled files") || !strings.Contains(body, `class="tok-kw">class</span> A`) || strings.Contains(body, `class="tok-kw">class</span> B`) {
 		t.Fatalf("first file: %s", body)
 	}
 	body = h.do("GET", "/payload/"+sha+"?file=b%2FB.java", nil).Body.String()
-	if !strings.Contains(body, "class B") || strings.Contains(body, "class A") {
+	if !strings.Contains(body, `class="tok-kw">class</span> B`) || strings.Contains(body, `class="tok-kw">class</span> A`) {
 		t.Fatalf("second file: %s", body)
 	}
 	h.do("POST", "/payload/"+sha+"/ask", url.Values{"file": {"b/B.java"}, "question": {"q"}})
