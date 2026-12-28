@@ -137,7 +137,8 @@ func loadConfig(args []string, getenv func(string) string) (config, error) {
 	}
 	if cfg.apiKey != "" {
 		u, err := url.Parse(cfg.endpoint)
-		if err != nil || u.Scheme != "https" || !strings.EqualFold(u.Host, "openrouter.ai") || u.User != nil {
+		if err != nil || u.Scheme != "https" || !strings.EqualFold(u.Hostname(), "openrouter.ai") ||
+			(u.Port() != "" && u.Port() != "443") || u.User != nil {
 			return cfg, errors.New("browser AI endpoint must be HTTPS on openrouter.ai")
 		}
 	}

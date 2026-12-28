@@ -23,6 +23,12 @@ func TestLoadConfig(t *testing.T) {
 	if cfg, err = load("-addr=10.0.0.1:8090"); err != nil || cfg.apiKey != "key" {
 		t.Fatalf("credential = %q, %v", cfg.apiKey, err)
 	}
+	if _, err := load("-ai-endpoint=https://openrouter.ai:443/api/v1"); err != nil {
+		t.Errorf("explicit HTTPS port rejected: %v", err)
+	}
+	if _, err := load("-ai-endpoint=https://openrouter.ai:8443/api/v1"); err == nil {
+		t.Error("non-default HTTPS port accepted")
+	}
 	for _, addr := range []string{"0.0.0.0:8090", "203.0.113.5:8090", ":8090"} {
 		if _, err := load("-addr=" + addr); err == nil {
 			t.Errorf("public address %q accepted", addr)
