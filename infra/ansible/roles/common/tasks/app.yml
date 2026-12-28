@@ -52,6 +52,24 @@
         mode: '0644'
       register: common_app_unit
 
+    - name: Install encrypted application credentials
+      ansible.builtin.shell:
+        cmd: |
+          set -eu
+          umask 077
+          install -d -m 0700 /etc/credstore.encrypted
+          dest=/etc/credstore.encrypted/crawler-{{ common_app_name }}-{{ item.key }}
+          tmp=$(mktemp /etc/credstore.encrypted/.crawler-XXXXXX)
+          trap 'rm -f "$tmp"' EXIT
+          systemd-creds encrypt --name={{ item.key }} - - > "$tmp"
+          mv "$tmp" "$dest"
+        stdin: "{{ item.value }}"
+        stdin_add_newline: false
+      loop: "{{ (crawler_go_encrypted_credentials | default({})).get(common_app_name, {}) | dict2items }}"
+      no_log: true
+      register: common_app_secret_install
+      changed_when: true
+
     - name: Enable the Go application service
       ansible.builtin.systemd_service:
         name: "crawler-{{ common_app_name }}.service"
@@ -60,5 +78,5 @@
         state: "{{ common_app_restart | ternary('restarted', 'started') }}"
       vars:
         common_app_restart: >-
-          {{ common_app_binary.changed or common_app_environment.changed or common_app_unit.changed
+          {{ common_app_binary.changed or common_app_environment.changed or common_app_unit.changed or common_app_secret_install.changed
              or common_app_credential_changed | default(false) }}

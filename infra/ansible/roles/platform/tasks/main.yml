@@ -91,14 +91,21 @@
 
 - name: Install platform service secrets
   ansible.builtin.copy:
-    dest: "{{ crawler_root }}/platform/.env"
+    dest: "{{ crawler_root }}/platform/{{ item.name }}"
+    owner: "{{ item.owner }}"
     mode: '0600'
-    content: |
-      POSTGRES_PASSWORD={{ crawler_postgres_password }}
-      GRAFANA_PASSWORD={{ crawler_grafana_password }}
+    content: "{{ item.value }}"
+  loop:
+    - {name: postgres-password, owner: '70', value: "{{ crawler_postgres_password }}"}
+    - {name: grafana-password, owner: '472', value: "{{ crawler_grafana_password }}"}
   register: platform_secrets
   no_log: true
   diff: false
+
+- name: Remove the obsolete platform secrets environment file
+  ansible.builtin.file:
+    dest: "{{ crawler_root }}/platform/.env"
+    state: absent
 
 - name: Install Redis configuration
   ansible.builtin.copy:
@@ -166,6 +173,20 @@
   changed_when: false
   when: (crawler_go_binaries | default({})).get(arch, {}).keys() | intersect(['api', 'sessionizer', 'worker', 'browser']) | length > 0
 
+- name: Stop the legacy API proxy for direct WireGuard binding
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    enabled: "{{ false if item.endswith('.socket') else omit }}"
+    state: stopped
+  loop:
+    - crawler-api-proxy.socket
+    - crawler-api-proxy.service
+  when: crawler_api_bind_wireguard | default(false) | bool
+  failed_when:
+    - platform_proxy_stop.failed | default(false)
+    - "'Could not find the requested service' not in (platform_proxy_stop.msg | default(''))"
+  register: platform_proxy_stop
+
 - name: Provision the Go Query API
   ansible.builtin.include_role:
     name: common
@@ -173,6 +194,11 @@
   vars:
     common_app_name: api
     common_app_after: crawler-platform.service
+    common_app_extra_environment: |
+      {% if crawler_api_bind_wireguard | default(false) | bool %}
+      API_ADDR={{ wg_ip }}:8080
+      API_ALLOW_INSECURE_REMOTE=true
+      {% endif %}
 
 - name: Provision the private malware browser
   when: "'browser' in (crawler_go_binaries | default({})).get(arch, {})"
@@ -213,7 +239,9 @@
   when: crawler_grafana_postgres_password is defined
 
 - name: Publish the loopback API only to private addresses
-  when: "'api' in (crawler_go_binaries | default({})).get(arch, {})"
+  when:
+    - "'api' in (crawler_go_binaries | default({})).get(arch, {})"
+    - not (crawler_api_bind_wireguard | default(false) | bool)
   block:
     - name: Install the API socket and proxy service
       ansible.builtin.template:

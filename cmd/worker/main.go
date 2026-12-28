@@ -76,7 +76,7 @@ func main() {
 		logOut = os.Stderr
 	}
 	logger := observability.NewServiceLogger(logOut, "crawler-worker", observability.ParseLogLevel(os.Getenv("LOG_LEVEL")))
-	databaseURL := os.Getenv("DATABASE_URL")
+	databaseURL := storage.Credential(os.Getenv, "database-url", "DATABASE_URL")
 	if opts.cowrie == "" && databaseURL == "" {
 		logger.Error("-cowrie or DATABASE_URL is required")
 		os.Exit(2)

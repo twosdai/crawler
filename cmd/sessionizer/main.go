@@ -73,7 +73,7 @@ func main() {
 	logger := observability.NewServiceLogger(os.Stdout, "crawler-sessionizer", observability.ParseLogLevel(os.Getenv("LOG_LEVEL")))
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	if err := run(ctx, opts, os.Getenv("DATABASE_URL"), logger); err != nil && ctx.Err() == nil {
+	if err := run(ctx, opts, storage.Credential(os.Getenv, "database-url", "DATABASE_URL"), logger); err != nil && ctx.Err() == nil {
 		logger.Error("sessionizer stopped", "error", err)
 		os.Exit(1)
 	}

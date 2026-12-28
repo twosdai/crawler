@@ -5,7 +5,9 @@ services:
     environment:
       POSTGRES_USER: crawler
       POSTGRES_DB: crawler
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?supply the vaulted password}
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres-password
+    secrets:
+      - postgres-password
     ports:
       - "{{ wg_ip }}:5432:5432/tcp"
 {% if crawler_grafana_postgres_password is defined %}
@@ -55,9 +57,11 @@ services:
     restart: unless-stopped
     network_mode: host
     environment:
-      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:?supply the vaulted password}
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/grafana-password
       GF_USERS_ALLOW_SIGN_UP: "false"
       GF_SERVER_HTTP_ADDR: "{{ wg_ip }}"
+    secrets:
+      - grafana-password
     volumes:
       - ./provisioning:/etc/grafana/provisioning:ro
       - ./dashboards:/etc/grafana/dashboards:ro
@@ -65,6 +69,11 @@ services:
 configs:
   redis:
     file: ./redis.conf
+secrets:
+  postgres-password:
+    file: ./postgres-password
+  grafana-password:
+    file: ./grafana-password
 volumes:
 {% for volume in ['db', 'queue', 'metrics', 'logs', 'dashboards'] %}
   {{ volume }}:

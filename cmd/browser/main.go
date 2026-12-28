@@ -94,7 +94,7 @@ func loadConfig(args []string, getenv func(string) string) (config, error) {
 		}
 		return fallback
 	}
-	cfg := config{databaseURL: getenv("DATABASE_URL")}
+	cfg := config{databaseURL: storage.Credential(getenv, "database-url", "DATABASE_URL")}
 	fs := flag.NewFlagSet("browser", flag.ContinueOnError)
 	fs.StringVar(&cfg.addr, "addr", env("BROWSER_ADDR", "127.0.0.1:8090"), "private listen address")
 	fs.StringVar(&cfg.grafanaURL, "grafana-url", env("BROWSER_GRAFANA_URL", "http://127.0.0.1:3000"), "Grafana used to check logins")

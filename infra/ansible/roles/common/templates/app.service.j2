@@ -7,6 +7,9 @@ After=network-online.target wg-quick@wg0.service {{ common_app_after | default('
 {% set state_directory = common_app_state_directory | default('crawler-' ~ common_app_name) %}
 ExecStart=:/usr/local/bin/crawler-{{ common_app_name }}{% for arg in common_app_args | default([]) %} {{ arg | replace('%', '%%') | to_json(ensure_ascii=false) }}{% endfor +%}
 EnvironmentFile=/etc/crawler/{{ common_app_name }}.env
+{% for credential in (crawler_go_encrypted_credentials | default({})).get(common_app_name, {}) | sort %}
+LoadCredentialEncrypted={{ credential }}:/etc/credstore.encrypted/crawler-{{ common_app_name }}-{{ credential }}
+{% endfor %}
 {% if common_app_llm_credential | default(false) %}
 LoadCredentialEncrypted=llm-api-key:/etc/credstore.encrypted/crawler-{{ common_app_name }}-llm-api-key
 {% endif %}
