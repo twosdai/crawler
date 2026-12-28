@@ -4,6 +4,7 @@ ARG DEBIAN=debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd
 ARG JDK=eclipse-temurin:25-jdk-noble@sha256:4b8048a40721206a8880e8cd3a6a699fb3d94be4afb5c8ff587bbd8b303149a1
 ARG JRE=eclipse-temurin:21-jre-noble@sha256:24993b031606539deb2743c4623a63285995177fcabbf8f99378a241dddab5f7
 ARG GO=golang:1.27.5-bookworm@sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456ec800e15b9152036e
+ARG GO_LEGACY=golang:1.22.12-bookworm@sha256:3d699e4d15d0f8f13c9195c0632a16702b8cbdece2955af1c23b37ae5d55a253
 
 FROM ${DEBIAN} AS snapshot
 ARG SNAPSHOT=20261220T000000Z
@@ -84,7 +85,13 @@ WORKDIR /src
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/hello-go-recent.elf . \
  && upx -q -o /out/hello-go-upx.elf /out/hello-go-recent.elf
 
+FROM ${GO_LEGACY} AS legacy-go-fixture
+COPY fixtures/go/hello.go /src/hello.go
+RUN CGO_ENABLED=0 go build -trimpath -gcflags=runtime/internal/atomic=-l -ldflags="-s -w" \
+    -o /out/hello-go-legacy.elf /src/hello.go
+
 FROM scratch AS fixtures
 COPY --from=elf-fixture /out/hello.elf /
 COPY --from=jar-fixture /out/hello.jar /
 COPY --from=recent-go-fixtures /out/ /
+COPY --from=legacy-go-fixture /out/ /

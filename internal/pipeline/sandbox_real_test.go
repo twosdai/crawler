@@ -168,3 +168,24 @@ func TestRealSandboxRecoversGoFallback(t *testing.T) {
 		})
 	}
 }
+
+func TestRealSandboxRecognizesLegacyGoStdlib(t *testing.T) {
+	const name = "hello-go-legacy.elf"
+	data := sandboxFixture(t, name)
+	clear(data[40:48])
+	clear(data[58:64])
+	runner, err := NewDockerSandboxRunner(DefaultSandboxConfig(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := runner.Decompile(context.Background(), FormatELF, name, data)
+	if err != nil || result.Tool != "ghidra" {
+		t.Fatalf("decompile: tool = %q, error = %v", result.Tool, err)
+	}
+	if !slices.ContainsFunc(result.Functions, func(f storage.Function) bool {
+		return f.Package == "runtime/internal/atomic" && f.StandardLibrary &&
+			strings.HasPrefix(f.SourceFile, "runtime/internal/atomic/")
+	}) {
+		t.Fatal("legacy runtime/internal/atomic package not exported as standard library")
+	}
+}

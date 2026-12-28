@@ -36,8 +36,17 @@ public class ExportDecompiledC extends GhidraScript {
 
     private record GoInfo(String name, String pkg, String file, int line, String method) {
         boolean fromStdSource(String stdRoot, Set<String> knownStdPackages) {
-            return !pkg.equals("main") && (pkg.equals("runtime") || (!stdRoot.isEmpty() && file.startsWith(stdRoot))
-                    || (knownStdPackages.contains(pkg) && file.startsWith(pkg + "/")));
+            if (pkg.equals("main")) {
+                return false;
+            }
+            if (pkg.equals("runtime") || (!stdRoot.isEmpty() && file.startsWith(stdRoot))) {
+                return true;
+            }
+            if (!file.startsWith(pkg + "/")) {
+                return false;
+            }
+            return knownStdPackages.contains(pkg) || pkg.startsWith("internal/")
+                || pkg.startsWith("runtime/internal/") || pkg.startsWith("vendor/golang.org/x/");
         }
     }
 
