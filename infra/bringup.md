@@ -106,7 +106,11 @@ Create a new `$FLEET/vault.yml` with `ansible-vault create`. Include:
   paths. Under `crawler_go_environment`, set a `DATABASE_URL` environment-file
   line for `api`, `browser`, `sessionizer` and `worker` using
   `postgres://crawler:<vaulted-password>@10.20.0.3:5432/crawler?sslmode=disable`
-  over WireGuard.
+  over WireGuard. Generate a Query API key with `openssl rand -hex 24` in a
+  private session and save it in the secret store. In the same vaulted
+  `crawler_go_environment.api` block, add
+  `API_KEYS=operator:<generated-key>:read`. Use the key as a bearer token for
+  private Query API requests; do not put it in a URL.
 - `crawler_artifacts_s3_enabled: true`. Provision the host-encrypted credentials
   below before running the playbooks. Use least-privilege bucket credentials.
 - Leave remote AI off by default. If approved, enable
@@ -120,10 +124,14 @@ export ANSIBLE_PRIVATE_KEY_FILE="$FLEET/deploy"
 export ANSIBLE_SSH_COMMON_ARGS="-o UserKnownHostsFile=$FLEET/known_hosts -o StrictHostKeyChecking=yes"
 ```
 
-Generate a shared shipper key once (requires OpenSSL). Load the artifact S3
-credentials into `ARTIFACT_S3_ACCESS_KEY` and `ARTIFACT_S3_SECRET_KEY` from the
-secret store. Do not enable shell tracing. Use the same shipper key everywhere;
-store it securely if you want to decrypt data from this deployment later.
+Generate a shared shipper key once (requires OpenSSL). From the secret store,
+load sensor credentials into `ARTIFACT_S3_ACCESS_KEY` and
+`ARTIFACT_S3_SECRET_KEY` (object existence checks and writes), and separate
+read-only credentials into `WORKER_S3_ACCESS_KEY` and `WORKER_S3_SECRET_KEY`
+(object reads). Scope both to the artifact bucket and ensure missing objects
+return HTTP 404. Do not enable shell tracing. Use the same shipper key
+everywhere; store it securely if you want to decrypt data from this deployment
+later.
 
 ```sh
 SHIPPER_KEY=$(openssl rand -hex 32)
@@ -133,14 +141,16 @@ install_credential() {
     "sudo -n install -d -m 0700 /etc/credstore.encrypted &&
      sudo -n systemd-creds encrypt --name=$3 - /etc/credstore.encrypted/crawler-$2-$3"
 }
-for target in 10.20.0.4 10.20.0.11 10.20.0.12 10.20.0.13 10.20.0.14 10.20.0.15; do
-  service=shipper
-  if [ "$target" = 10.20.0.4 ]; then service=worker; fi
-  printf '%s' "$ARTIFACT_S3_ACCESS_KEY" | install_credential "$target" "$service" s3-access-key
-  printf '%s' "$ARTIFACT_S3_SECRET_KEY" | install_credential "$target" "$service" s3-secret-key
-  printf '%s' "$SHIPPER_KEY" | install_credential "$target" "$service" shipper-key
+for target in 10.20.0.11 10.20.0.12 10.20.0.13 10.20.0.14 10.20.0.15; do
+  printf '%s' "$ARTIFACT_S3_ACCESS_KEY" | install_credential "$target" shipper s3-access-key
+  printf '%s' "$ARTIFACT_S3_SECRET_KEY" | install_credential "$target" shipper s3-secret-key
+  printf '%s' "$SHIPPER_KEY" | install_credential "$target" shipper shipper-key
 done
-unset SHIPPER_KEY ARTIFACT_S3_ACCESS_KEY ARTIFACT_S3_SECRET_KEY
+printf '%s' "$WORKER_S3_ACCESS_KEY" | install_credential 10.20.0.4 worker s3-access-key
+printf '%s' "$WORKER_S3_SECRET_KEY" | install_credential 10.20.0.4 worker s3-secret-key
+printf '%s' "$SHIPPER_KEY" | install_credential 10.20.0.4 worker shipper-key
+unset SHIPPER_KEY ARTIFACT_S3_ACCESS_KEY ARTIFACT_S3_SECRET_KEY \
+  WORKER_S3_ACCESS_KEY WORKER_S3_SECRET_KEY
 ```
 
 Run the playbooks (adjust the addresses above if you changed the defaults):
