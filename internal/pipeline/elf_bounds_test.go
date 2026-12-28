@@ -102,6 +102,14 @@ func TestTruncatedELFRizinFallbackPreservesStatus(t *testing.T) {
 	if err != nil || len(report.Payloads) != 1 || report.Payloads[0].DecompiledSummary != TruncatedELFSummaryPrefix+code {
 		t.Fatalf("stored fallback result = %+v; err = %v", report, err)
 	}
+	res.DecompiledCode = ""
+	report, err = ToAttackReport(PipelineReport{
+		Timeline: ReplayTimeline{StartTime: time.Unix(1, 0), SrcIP: "192.0.2.1", DstPort: 22, Protocol: "ssh"},
+		Payloads: []StaticAnalysisResult{res},
+	}, AnalysisJob{SessionID: "session"}, "")
+	if err != nil || len(report.Payloads) != 1 || report.Payloads[0].DecompiledSummary != "" {
+		t.Fatalf("code-less capture was stored as decompiled text: %+v; err = %v", report, err)
+	}
 }
 
 func TestTruncatedELFBypassesPreUpgradeCache(t *testing.T) {

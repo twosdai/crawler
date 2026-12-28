@@ -92,7 +92,7 @@ func ToAttackReport(report PipelineReport, job AnalysisJob, region string) (stor
 			ruleMatches[i] = databaseText(match)
 		}
 		summary := databaseText(payload.DecompiledCode)
-		if payload.TruncatedELF {
+		if payload.TruncatedELF && summary != "" {
 			summary = TruncatedELFSummaryPrefix + summary
 		}
 		result.Payloads = append(result.Payloads, storage.PayloadDetail{
