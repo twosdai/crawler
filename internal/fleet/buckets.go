@@ -154,41 +154,43 @@ func (w workspace) purge(ctx context.Context, bucket string) error {
 }
 
 func (w workspace) down(ctx context.Context) error {
-	if err := w.write("teardown-started", nil); err != nil {
-		return err
-	}
+	found := map[string]bool{}
 	if w.exists(stateBucket) || w.exists(objectBucket) {
-		found, err := w.readBuckets(ctx)
+		var err error
+		found, err = w.readBuckets(ctx)
 		if err != nil {
 			return err
 		}
-		if w.exists("apply-started") && !w.exists("destroy-complete") {
-			if !found[stateBucket] || !w.exists("backend.hcl") || !w.exists("terraform.tfvars.json") {
-				return errors.New("deployment state or inputs missing; refusing to delete recovery data")
-			}
-			if err := w.requireState(ctx); err != nil {
-				return err
-			}
-			if err := w.init(ctx); err != nil {
-				return err
-			}
-			if err := w.change(ctx, "destroy"); err != nil {
-				return err
-			}
-			if err := w.write("destroy-complete", nil); err != nil {
-				return err
-			}
+	}
+	needsDestroy := w.exists("apply-started") && !w.exists("destroy-complete")
+	if needsDestroy {
+		if !w.exists(stateBucket) || !found[stateBucket] || !w.exists("backend.hcl") || !w.exists("terraform.tfvars.json") {
+			return errors.New("deployment state or inputs missing; refusing to delete recovery data")
 		}
-		for _, bucket := range []string{objectBucket, stateBucket} {
-			if w.exists(bucket) && found[bucket] {
-				if err := w.purge(ctx, bucket); err != nil {
-					return err
-				}
-			}
+		if err := w.requireState(ctx); err != nil {
+			return err
 		}
 	}
-	if w.exists("apply-started") && !w.exists("destroy-complete") {
-		return errors.New("managed state marker missing; refusing to remove recovery data")
+	if err := w.write("teardown-started", nil); err != nil {
+		return err
+	}
+	if needsDestroy {
+		if err := w.init(ctx); err != nil {
+			return err
+		}
+		if err := w.change(ctx, "destroy"); err != nil {
+			return err
+		}
+		if err := w.write("destroy-complete", nil); err != nil {
+			return err
+		}
+	}
+	for _, bucket := range []string{objectBucket, stateBucket} {
+		if w.exists(bucket) && found[bucket] {
+			if err := w.purge(ctx, bucket); err != nil {
+				return err
+			}
+		}
 	}
 	if w.exists("tunnel-owned") {
 		if _, err := os.Stat("/sys/class/net/" + tunnel); err == nil {

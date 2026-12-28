@@ -251,6 +251,9 @@ func TestDownOrderAndFailure(t *testing.T) {
 		if (err != nil) != (failure != "") || !reflect.DeepEqual(want, calls) {
 			t.Fatalf("failure=%q: steps %v, error %v", failure, calls, err)
 		}
+		if w.exists("teardown-started") != (failure == "destroy") {
+			t.Fatalf("failure=%q: teardown marker should only survive failed destroy, not failed preflight or successful teardown", failure)
+		}
 	}
 }
 
