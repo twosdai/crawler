@@ -41,11 +41,13 @@ RUN mkdir /upx && tar -xJf /dl/upx.tar.xz -C /upx --strip-components=1
 FROM ${GO} AS go-symbols
 COPY gosymbols/main.go /src/gosymbols.go
 RUN CGO_ENABLED=0 go build -trimpath -o /out/gosymbols /src/gosymbols.go
+RUN go list std > /out/go-stdlib.txt
 
 FROM ${JDK} AS ghidra
 COPY --from=ghidra-dist /opt/ghidra /opt/ghidra
 COPY --from=upx-dist /upx/upx /usr/local/bin/upx
 COPY --from=go-symbols /out/gosymbols /usr/local/bin/gosymbols
+COPY --from=go-symbols /out/go-stdlib.txt /opt/crawler/go-stdlib.txt
 COPY --chmod=0755 scripts/analyzeHeadless /usr/local/bin/analyzeHeadless
 COPY --chmod=0755 scripts/crawler-ghidra /usr/local/bin/crawler-ghidra
 COPY scripts/EnableGoAnalysis.java /opt/crawler/scripts/EnableGoAnalysis.java
@@ -76,9 +78,10 @@ COPY fixtures/Hello.java /src/Hello.java
 RUN javac -d /tmp/classes /src/Hello.java && mkdir /out && jar --create --file /out/hello.jar -C /tmp/classes .
 
 FROM ${GO} AS recent-go-fixtures
-COPY fixtures/go/hello.go /src/hello.go
+COPY fixtures/go/dotless/ /src/
 COPY --from=upx-dist /upx/upx /usr/local/bin/upx
-RUN CGO_ENABLED=0 go build -ldflags="-s -w" -o /out/hello-go-recent.elf /src/hello.go \
+WORKDIR /src
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/hello-go-recent.elf . \
  && upx -q -o /out/hello-go-upx.elf /out/hello-go-recent.elf
 
 FROM scratch AS fixtures

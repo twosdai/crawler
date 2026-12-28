@@ -35,10 +35,9 @@ public class ExportDecompiledC extends GhidraScript {
     private static final String GO_SOURCE = "Golang source: ";
 
     private record GoInfo(String name, String pkg, String file, int line, String method) {
-        boolean fromStdSource(String stdRoot) {
+        boolean fromStdSource(String stdRoot, Set<String> knownStdPackages) {
             return !pkg.equals("main") && (pkg.equals("runtime") || (!stdRoot.isEmpty() && file.startsWith(stdRoot))
-                    || (!pkg.isEmpty() && file.startsWith(pkg + "/")
-                        && !pkg.split("/", 2)[0].contains(".")));
+                    || (knownStdPackages.contains(pkg) && file.startsWith(pkg + "/")));
         }
     }
 
@@ -56,7 +55,8 @@ public class ExportDecompiledC extends GhidraScript {
         String stdRoot = "";
         Gson gson = new Gson();
         String suffix = Boolean.parseBoolean(args[3]) ? " (UPX unpacked)" : "";
-        Map<Address, GoInfo> fallback = applyFallback(gson, Path.of(args[2]), suffix);
+        Set<String> knownStdPackages = new HashSet<>(Files.readAllLines(Path.of("/opt/crawler/go-stdlib.txt")));
+        Map<Address, GoInfo> fallback = applyFallback(gson, Path.of(args[2]), suffix, knownStdPackages);
         for (Function function : currentProgram.getFunctionManager().getFunctions(true)) {
             names.merge(function.getName(), 1, Integer::sum);
             ordered.add(function);
@@ -73,7 +73,7 @@ public class ExportDecompiledC extends GhidraScript {
         }
         Set<String> stdPackages = new HashSet<>();
         for (GoInfo info : goInfo.values()) {
-            if (!info.pkg().isEmpty() && info.fromStdSource(stdRoot)) {
+            if (!info.pkg().isEmpty() && info.fromStdSource(stdRoot, knownStdPackages)) {
                 stdPackages.add(info.pkg());
             }
         }
@@ -133,7 +133,7 @@ public class ExportDecompiledC extends GhidraScript {
         }
     }
 
-    private Map<Address, GoInfo> applyFallback(Gson gson, Path path, String suffix) throws Exception {
+    private Map<Address, GoInfo> applyFallback(Gson gson, Path path, String suffix, Set<String> knownStdPackages) throws Exception {
         Map<Address, GoInfo> applied = new HashMap<>();
         if (!Files.isRegularFile(path)) {
             return applied;
@@ -168,7 +168,7 @@ public class ExportDecompiledC extends GhidraScript {
                     return 0;
                 }
                 GoInfo info = entry.getValue();
-                return info.pkg().equals("main") ? 1 : info.fromStdSource(root) ? 3 : 2;
+                return info.pkg().equals("main") ? 1 : info.fromStdSource(root, knownStdPackages) ? 3 : 2;
             }).thenComparing(Map.Entry::getKey));
             int attempts = 0;
             for (var entry : entries) {

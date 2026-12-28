@@ -141,6 +141,18 @@ func TestRealSandboxRecoversGoFallback(t *testing.T) {
 			if err != nil || result.Tool != "ghidra" {
 				t.Fatalf("decompile: tool = %q, error = %v", result.Tool, err)
 			}
+			if !tc.sectionless {
+				dotless := slices.IndexFunc(result.Functions, func(f storage.Function) bool {
+					return f.RecoveredName == "miner/pool.Banner" && f.Package == "miner/pool" &&
+						f.SourceFile == "miner/pool/banner.go" && !f.StandardLibrary
+				})
+				std := slices.IndexFunc(result.Functions, func(f storage.Function) bool {
+					return f.Package == "internal/abi" && f.StandardLibrary
+				})
+				if dotless < 0 || std < 0 || dotless >= std {
+					t.Fatalf("trimpath package indices: miner/pool = %d, internal/abi = %d", dotless, std)
+				}
+			}
 			for _, f := range result.Functions {
 				if f.RecoveredName != "main.main" {
 					continue
