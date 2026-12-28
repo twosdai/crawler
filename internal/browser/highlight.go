@@ -83,7 +83,12 @@ func functionIndex(functions []storage.Function) map[string]int {
 	return index
 }
 
-var numberedGoInit = regexp.MustCompile(`\.init\.[0-9]+$`)
+var goInitSuffix = regexp.MustCompile(`\.init(?:\.[0-9]+)?$`)
+
+func standardGoPackage(pkg string) bool {
+	first, _, _ := strings.Cut(pkg, "/")
+	return first != "" && first != "main" && !strings.Contains(first, ".")
+}
 
 func highlightFunction(f storage.Function, index map[string]int, fileType string) functionHighlights {
 	var h functionHighlights
@@ -92,17 +97,18 @@ func highlightFunction(f storage.Function, index map[string]int, fileType string
 		symbol = f.Name
 	}
 	switch symbol {
-	case "entry", "_start", "main", "main.main", "main.init", "WinMain", "wWinMain", "DllMain", "DllEntryPoint", "start", "_main", "mainCRTStartup", "wmain":
+	case "entry", "_start", "main", "main.main", "WinMain", "wWinMain", "DllMain", "DllEntryPoint", "start", "_main", "mainCRTStartup", "wmain":
 		h.entry = "Known entry-point name: " + symbol
 	default:
-		switch {
-		case strings.HasSuffix(symbol, ".init"):
-			h.entry = "Go initialization function: " + symbol
-		case numberedGoInit.MatchString(symbol):
-			if !f.StandardLibrary {
+		if suffix := goInitSuffix.FindStringIndex(symbol); suffix != nil {
+			pkg := f.Package
+			if pkg == "" {
+				pkg = symbol[:suffix[0]]
+			}
+			if !f.StandardLibrary && !standardGoPackage(pkg) {
 				h.entry = "Go initialization function: " + symbol
 			}
-		case index[f.Name] == 0 && hasPrefix(symbol, "entry", "main"):
+		} else if index[f.Name] == 0 && hasPrefix(symbol, "entry", "main") {
 			h.entry = "Entry-point name prefix with no callers in this payload"
 		}
 	}
