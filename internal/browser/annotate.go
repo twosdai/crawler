@@ -82,7 +82,7 @@ func parseAnnotation(raw string, f *storage.Function) (storage.FunctionAnnotatio
 }
 
 func (s *server) loadAnnotation(ctx context.Context, data *page, key string) error {
-	if s.Annotations == nil || data.Selected.StandardLibrary {
+	if s.Annotations == nil {
 		return nil
 	}
 	data.CanAnnotate = s.Asker != nil
@@ -109,8 +109,6 @@ func (s *server) annotate(w http.ResponseWriter, r *http.Request) {
 	status := http.StatusOK
 	switch {
 	case data.Annotation != nil:
-	case data.Selected.StandardLibrary:
-		status, data.AnnotationError = http.StatusForbidden, "AI notes are skipped for Go standard-library functions."
 	case !data.CanAnnotate:
 		status, data.AnnotationError = http.StatusServiceUnavailable, "AI notes are unavailable for this function."
 	default:

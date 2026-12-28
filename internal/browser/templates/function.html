@@ -12,6 +12,7 @@
 <aside>
 {{if or .CanAnnotate .Annotation .AnnotationError}}
 <h3>AI-generated notes</h3>
+{{if .Selected.StandardLibrary}}<p>Classified as Go standard library; notes are still available on demand.</p>{{end}}
 {{if .AnnotationError}}<p role="alert">{{.AnnotationError}}</p>{{end}}
 {{with .Annotation}}
 <p>{{.Summary}}</p>

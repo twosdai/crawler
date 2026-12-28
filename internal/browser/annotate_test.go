@@ -78,12 +78,12 @@ func TestRecoveredNamesAndFunctionAnnotations(t *testing.T) {
 		}
 		return rec.Body.String()
 	}
-	if body := h.do("GET", functionURL(sha, "runtime.printlock", ""), nil).Body.String(); strings.Contains(body, "Generate summary") {
-		t.Fatalf("AI offered for standard library: %s", body)
+	if body := h.do("GET", functionURL(sha, "runtime.printlock", ""), nil).Body.String(); !strings.Contains(body, "Generate summary") ||
+		!strings.Contains(body, "Classified as Go standard library") {
+		t.Fatalf("AI notes action or standard library hint missing: %s", body)
 	}
-	annotate("runtime.printlock", http.StatusForbidden)
 	if asker.calls != 0 {
-		t.Fatal("provider called for standard library or GET")
+		t.Fatal("provider called on GET")
 	}
 	body = annotate("FUN_1234", http.StatusOK)
 	if !strings.Contains(body, "AI-suggested function name: <code>read_value") ||
@@ -104,5 +104,11 @@ func TestRecoveredNamesAndFunctionAnnotations(t *testing.T) {
 	body = annotate("FUN_1234", http.StatusTooManyRequests)
 	if !strings.Contains(body, "resets at 00:00 UTC") || len(store.annotations) != 2 {
 		t.Fatalf("budget error or cache invalidation: %s", body)
+	}
+	asker.err = nil
+	body = annotate("runtime.printlock", http.StatusOK)
+	if !strings.Contains(body, "Classified as Go standard library") || !strings.Contains(body, "Reads the supplied") ||
+		strings.Contains(body, "AI-suggested function name:") {
+		t.Fatalf("standard library annotation = %s", body)
 	}
 }

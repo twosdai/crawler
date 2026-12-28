@@ -179,7 +179,8 @@ as a host-encrypted systemd credential. Override
 `crawler_browser_ai_daily_token_budget` as needed (the endpoint must be HTTPS
 on `openrouter.ai`). Per-function AI notes are generated only on request, share
 the browser's daily cap with questions, and are cached by function code and
-model. Go standard-library functions are skipped for notes. AI suggestions are
+model. Functions classified as Go standard library are labelled but can still
+get notes on demand. AI suggestions are
 shown separately and never replace recovered symbols. The browser's cap is
 kept in the database and is separate from the worker's.
 
