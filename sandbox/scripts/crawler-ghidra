@@ -1,0 +1,18 @@
+#!/bin/sh
+set -eu
+
+target=$1
+unpacked=false
+if grep -aFq 'UPX!' -- "$target" &&
+    timeout 15 upx -q -d -o /tmp/crawler-unpacked.elf -- "$target"; then
+    target=/tmp/crawler-unpacked.elf
+    unpacked=true
+fi
+if ! timeout 10 gosymbols "$target" > /tmp/crawler-go-symbols.json; then
+    rm -f /tmp/crawler-go-symbols.json
+fi
+
+exec analyzeHeadless /tmp/ghidra_proj sample -import "$target" \
+    -scriptPath /opt/crawler/scripts -preScript EnableGoAnalysis.java \
+    -postScript ExportDecompiledC.java /output/decompiled.c /output/functions.jsonl \
+    /tmp/crawler-go-symbols.json "$unpacked" -deleteProject

@@ -82,7 +82,7 @@ type SandboxConfig struct {
 func DefaultSandboxConfig() SandboxConfig {
 	return SandboxConfig{
 		DockerBinary: "docker",
-		GhidraImage:  "crawler/sandbox-ghidra:12.2-3",
+		GhidraImage:  "crawler/sandbox-ghidra:12.2-4",
 		RizinImage:   "crawler/sandbox-rizin:0.9.1-1",
 		JadxImage:    "crawler/sandbox-jadx:1.5.7-1",
 		YaraImage:    "crawler/sandbox-yara:4.2.3-1",
@@ -356,14 +356,7 @@ func (r *DockerSandboxRunner) Decompile(ctx context.Context, format PayloadForma
 
 	switch format {
 	case FormatELF, FormatPE, FormatMachO:
-		ghidraCmd := []string{
-			"analyzeHeadless", "/tmp/ghidra_proj", "sample",
-			"-import", "/input/" + safeName,
-			"-scriptPath", "/opt/crawler/scripts",
-			"-preScript", "EnableGoAnalysis.java",
-			"-postScript", "ExportDecompiledC.java", "/output/decompiled.c", "/output/functions.jsonl",
-			"-deleteProject",
-		}
+		ghidraCmd := []string{"crawler-ghidra", "/input/" + safeName}
 		out, err := r.runContainer(runCtx, inputDir, outputDir, r.cfg.GhidraImage, ghidraCmd)
 		if err == nil {
 			// analyzeHeadless exits zero even when a script fails.

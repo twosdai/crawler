@@ -31,7 +31,7 @@ func TestRealSandboxAnalyzesFixtures(t *testing.T) {
 	elfData := sandboxFixture(t, "hello.elf")
 	jarData := sandboxFixture(t, "hello.jar")
 
-	// The rizin image has no analyzeHeadless, which forces the fallback path.
+	// The rizin image has no crawler-ghidra, which forces the fallback path.
 	fallback := DefaultSandboxConfig()
 	fallback.GhidraImage = fallback.RizinImage
 
@@ -111,8 +111,48 @@ func TestRealSandboxRecoversGoFunctions(t *testing.T) {
 		t.Fatalf("main index = %d, runtime index = %d; exported %d functions", mainIndex, runtimeIndex, len(result.Functions))
 	}
 	main := result.Functions[mainIndex]
-	if main.Package != "main" || main.StandardLibrary || !strings.HasSuffix(main.SourceFile, "/hello.go") ||
+	if main.SymbolSource != "Ghidra" || main.Package != "main" || main.StandardLibrary || !strings.HasSuffix(main.SourceFile, "/hello.go") ||
 		main.SourceLine <= 0 || !slices.Contains(main.Callees, "main.showBanner") || !strings.Contains(main.Code, "main.showBanner") {
 		t.Fatalf("main = %+v", main)
+	}
+}
+
+func TestRealSandboxRecoversGoFallback(t *testing.T) {
+	for _, tc := range []struct {
+		file, method string
+		sectionless  bool
+	}{
+		{"hello-go.elf", "pclntab + moduledata", true},
+		{"hello-go-recent.elf", "pclntab + moduledata", false},
+		{"hello-go-upx.elf", "pclntab + moduledata (UPX unpacked)", false},
+	} {
+		t.Run(tc.file, func(t *testing.T) {
+			data := sandboxFixture(t, tc.file)
+			if tc.sectionless {
+				// ELF64: clear e_shoff, e_shentsize, e_shnum and e_shstrndx.
+				clear(data[40:48])
+				clear(data[58:64])
+			}
+			runner, err := NewDockerSandboxRunner(DefaultSandboxConfig(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			result, err := runner.Decompile(context.Background(), FormatELF, tc.file, data)
+			if err != nil || result.Tool != "ghidra" {
+				t.Fatalf("decompile: tool = %q, error = %v", result.Tool, err)
+			}
+			for _, f := range result.Functions {
+				if f.RecoveredName != "main.main" {
+					continue
+				}
+				if f.SymbolSource != tc.method || f.Package != "main" || f.StandardLibrary ||
+					!strings.HasSuffix(f.SourceFile, "/hello.go") || f.SourceLine <= 0 ||
+					!slices.Contains(f.Callees, "main.showBanner") || !strings.Contains(f.Code, "main.showBanner") {
+					t.Fatalf("main = %+v", f)
+				}
+				return
+			}
+			t.Fatalf("main.main missing from %d exported functions", len(result.Functions))
+		})
 	}
 }

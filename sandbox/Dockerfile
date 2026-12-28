@@ -3,6 +3,7 @@
 ARG DEBIAN=debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
 ARG JDK=eclipse-temurin:25-jdk-noble@sha256:4b8048a40721206a8880e8cd3a6a699fb3d94be4afb5c8ff587bbd8b303149a1
 ARG JRE=eclipse-temurin:21-jre-noble@sha256:24993b031606539deb2743c4623a63285995177fcabbf8f99378a241dddab5f7
+ARG GO=golang:1.27.5-bookworm@sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456ec800e15b9152036e
 
 FROM ${DEBIAN} AS snapshot
 ARG SNAPSHOT=20261220T000000Z
@@ -32,9 +33,21 @@ RUN unzip -q /dl/jadx.zip -d /opt/jadx
 FROM unpack AS rizin-dist
 RUN mkdir /opt/rizin && tar -C /opt/rizin -xJf /dl/rizin.tar.xz
 
+FROM unpack AS upx-dist
+ADD --checksum=sha256:ddc2654063fe4dc80d95b420788494e4db078ebb01a650692d623b5a9906e61e \
+    https://github.com/upx/upx/releases/download/v5.0.2/upx-5.0.2-amd64_linux.tar.xz /dl/upx.tar.xz
+RUN mkdir /upx && tar -xJf /dl/upx.tar.xz -C /upx --strip-components=1
+
+FROM ${GO} AS go-symbols
+COPY gosymbols/main.go /src/gosymbols.go
+RUN CGO_ENABLED=0 go build -trimpath -o /out/gosymbols /src/gosymbols.go
+
 FROM ${JDK} AS ghidra
 COPY --from=ghidra-dist /opt/ghidra /opt/ghidra
+COPY --from=upx-dist /upx/upx /usr/local/bin/upx
+COPY --from=go-symbols /out/gosymbols /usr/local/bin/gosymbols
 COPY --chmod=0755 scripts/analyzeHeadless /usr/local/bin/analyzeHeadless
+COPY --chmod=0755 scripts/crawler-ghidra /usr/local/bin/crawler-ghidra
 COPY scripts/EnableGoAnalysis.java /opt/crawler/scripts/EnableGoAnalysis.java
 COPY --chmod=0755 scripts/ExportDecompiledC.java /opt/crawler/scripts/ExportDecompiledC.java
 # The JVM takes user.home from passwd, which the sandbox uid may not have or cannot write.
@@ -62,6 +75,13 @@ FROM ${JDK} AS jar-fixture
 COPY fixtures/Hello.java /src/Hello.java
 RUN javac -d /tmp/classes /src/Hello.java && mkdir /out && jar --create --file /out/hello.jar -C /tmp/classes .
 
+FROM ${GO} AS recent-go-fixtures
+COPY fixtures/go/hello.go /src/hello.go
+COPY --from=upx-dist /upx/upx /usr/local/bin/upx
+RUN CGO_ENABLED=0 go build -ldflags="-s -w" -o /out/hello-go-recent.elf /src/hello.go \
+ && upx -q -o /out/hello-go-upx.elf /out/hello-go-recent.elf
+
 FROM scratch AS fixtures
 COPY --from=elf-fixture /out/hello.elf /
 COPY --from=jar-fixture /out/hello.jar /
+COPY --from=recent-go-fixtures /out/ /

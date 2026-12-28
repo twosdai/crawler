@@ -43,7 +43,7 @@ func (a *annotationAsker) CompleteText(_ context.Context, _ string, input []byte
 func TestRecoveredNamesAndFunctionAnnotations(t *testing.T) {
 	store := &annotationStore{fakeStore: fakeStore{functions: []storage.Function{
 		{Name: "FUN_1234", Code: "return iVar1;"},
-		{Name: "main.run", RecoveredName: "main.run", Package: "project/app", SourceFile: "hello.go", SourceLine: 8,
+		{Name: "main.run", RecoveredName: "main.run", Package: "project/app", SourceFile: "hello.go", SourceLine: 8, SymbolSource: "pclntab + moduledata",
 			Code: "void main.run() { FUN_1234(); runtime.printlock(); }"},
 		{Name: "runtime.printlock", RecoveredName: "runtime.printlock", Package: "runtime", StandardLibrary: true},
 	}}, annotations: make(map[string]storage.FunctionAnnotation)}
@@ -57,7 +57,7 @@ func TestRecoveredNamesAndFunctionAnnotations(t *testing.T) {
 		t.Fatalf("Go package search: %s", body)
 	}
 	body = h.do("GET", functionURL(sha, "main.run", ""), nil).Body.String()
-	for _, want := range []string{"Recovered Go symbol", "hello.go:8", `name=runtime.printlock">runtime.printlock</a>()`} {
+	for _, want := range []string{"Recovered Go symbol · pclntab &#43; moduledata", "hello.go:8", `name=runtime.printlock">runtime.printlock</a>()`} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("missing %q: %s", want, body)
 		}

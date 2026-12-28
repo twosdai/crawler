@@ -184,11 +184,11 @@ shown separately and never replace recovered symbols. The browser's cap is
 kept in the database and is separate from the worker's.
 
 Recovered Go names, packages and locations need the
-`crawler/sandbox-ghidra:12.2-3` image on the worker. Build it from the release
+`crawler/sandbox-ghidra:12.2-4` image on the worker. Build it from the release
 checkout with
-`docker build --platform linux/amd64 --target ghidra -t crawler/sandbox-ghidra:12.2-3 sandbox`.
+`docker build --platform linux/amd64 --target ghidra -t crawler/sandbox-ghidra:12.2-4 sandbox`.
 If building off-host, transfer it with
-`docker save crawler/sandbox-ghidra:12.2-3` and `docker load` on the worker.
+`docker save crawler/sandbox-ghidra:12.2-4` and `docker load` on the worker.
 Build the matching binaries with `go build -o bin/worker ./cmd/worker` and
 `go build -o bin/browser ./cmd/browser`, then update the existing
 `crawler_go_binaries` paths and run the site playbook for the worker and

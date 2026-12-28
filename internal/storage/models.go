@@ -72,6 +72,7 @@ type Function struct {
 	SourceFile      string   `json:"source_file,omitempty"`
 	SourceLine      int      `json:"source_line,omitempty"`
 	StandardLibrary bool     `json:"standard_library,omitempty"`
+	SymbolSource    string   `json:"symbol_source,omitempty"`
 }
 
 type FunctionAnnotation struct {

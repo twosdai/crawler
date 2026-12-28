@@ -36,7 +36,7 @@ func TestPostgresBrowserStorage(t *testing.T) {
 		t.Fatalf("missing = %v, %v", missing, err)
 	}
 	want := []Function{{Name: "main", Address: "1000", Callees: []string{`odd"name,{}`}, Code: "int main(){}",
-		RecoveredName: "main.main", Package: "main", SourceFile: "main.go", SourceLine: 42},
+		RecoveredName: "main.main", Package: "main", SourceFile: "main.go", SourceLine: 42, SymbolSource: "pclntab + moduledata"},
 		{Name: "a", Code: "x", StandardLibrary: true}}
 	annotation := FunctionAnnotation{Name: "describe", Summary: "Summary", Locals: map[string]string{"x": "value"}}
 	if err := store.SaveFunctionAnnotation(ctx, sha, "key", annotation); err != nil {
@@ -52,7 +52,7 @@ func TestPostgresBrowserStorage(t *testing.T) {
 		t.Fatalf("functions = %+v, %v", got, err)
 	}
 	if got[0].RecoveredName != "main.main" || got[0].Package != "main" || got[0].SourceFile != "main.go" ||
-		got[0].SourceLine != 42 || got[0].StandardLibrary || !got[1].StandardLibrary {
+		got[0].SourceLine != 42 || got[0].SymbolSource != want[0].SymbolSource || got[0].StandardLibrary || !got[1].StandardLibrary {
 		t.Fatalf("function metadata = %+v", got)
 	}
 	if found, err := store.NativePayloadByPrefix(ctx, sha); err != nil || found != sha {

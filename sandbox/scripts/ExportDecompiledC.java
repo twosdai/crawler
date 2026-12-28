@@ -1,6 +1,8 @@
 // Writes the decompiled C of every non-external function to the path given as the first argument,
 // and one JSON object per function (name, address, callees, code) to the second.
 import java.io.PrintWriter;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -18,7 +20,13 @@ import ghidra.app.decompiler.DecompileResults;
 import ghidra.app.decompiler.DecompileOptions;
 import ghidra.app.decompiler.PrettyPrinter;
 import ghidra.app.script.GhidraScript;
+import ghidra.program.model.address.Address;
+import ghidra.program.model.listing.FunctionManager;
 import ghidra.program.model.listing.Function;
+import ghidra.program.model.symbol.SourceType;
+import ghidra.program.model.symbol.SymbolUtilities;
+import ghidra.util.exception.DuplicateNameException;
+import ghidra.util.exception.InvalidInputException;
 
 public class ExportDecompiledC extends GhidraScript {
     private static final long MAX_CHARS = 512 * 1024;
@@ -26,7 +34,7 @@ public class ExportDecompiledC extends GhidraScript {
     private static final String GO_NAME = "Golang original name: ";
     private static final String GO_SOURCE = "Golang source: ";
 
-    private record GoInfo(String name, String pkg, String file, int line) {
+    private record GoInfo(String name, String pkg, String file, int line, String method) {
         boolean fromStdSource(String stdRoot) {
             return !pkg.equals("main") && (pkg.equals("runtime") || (!stdRoot.isEmpty() && file.startsWith(stdRoot))
                     || (!pkg.isEmpty() && file.startsWith(pkg + "/")
@@ -34,20 +42,28 @@ public class ExportDecompiledC extends GhidraScript {
         }
     }
 
+    private record RecoveredFunction(long address, String name, String file, int line) {}
+
     @Override
     public void run() throws Exception {
         String[] args = getScriptArgs();
-        if (args.length != 2) {
-            throw new IllegalArgumentException("usage: ExportDecompiledC.java <output> <functions>");
+        if (args.length != 4) {
+            throw new IllegalArgumentException("usage: ExportDecompiledC.java <output> <functions> <Go symbols> <unpacked>");
         }
         Map<String, Integer> names = new HashMap<>();
         Map<Function, GoInfo> goInfo = new HashMap<>();
         List<Function> ordered = new ArrayList<>();
         String stdRoot = "";
+        Gson gson = new Gson();
+        String suffix = Boolean.parseBoolean(args[3]) ? " (UPX unpacked)" : "";
+        Map<Address, GoInfo> fallback = applyFallback(gson, Path.of(args[2]), suffix);
         for (Function function : currentProgram.getFunctionManager().getFunctions(true)) {
             names.merge(function.getName(), 1, Integer::sum);
             ordered.add(function);
-            GoInfo info = readGoInfo(function);
+            GoInfo info = readGoInfo(function, suffix);
+            if (info == null) {
+                info = fallback.get(function.getEntryPoint());
+            }
             if (info != null) {
                 goInfo.put(function, info);
                 if (info.name().equals("runtime.main") && info.file().endsWith("/src/runtime/proc.go")) {
@@ -61,7 +77,6 @@ public class ExportDecompiledC extends GhidraScript {
                 stdPackages.add(info.pkg());
             }
         }
-        Gson gson = new Gson();
         DecompInterface decompiler = new DecompInterface();
         if (!goInfo.isEmpty()) {
             ordered.sort(Comparator.comparingInt(f -> priority(goInfo.get(f), stdPackages)));
@@ -109,12 +124,84 @@ public class ExportDecompiledC extends GhidraScript {
                     record.addProperty("source_file", info.file());
                     record.addProperty("source_line", info.line());
                     record.addProperty("standard_library", stdPackages.contains(info.pkg()));
+                    record.addProperty("symbol_source", info.method());
                 }
                 functions.println(gson.toJson(record));
             }
         } finally {
             decompiler.dispose();
         }
+    }
+
+    private Map<Address, GoInfo> applyFallback(Gson gson, Path path, String suffix) throws Exception {
+        Map<Address, GoInfo> applied = new HashMap<>();
+        if (!Files.isRegularFile(path)) {
+            return applied;
+        }
+        try (var reader = Files.newBufferedReader(path)) {
+            var data = gson.fromJson(reader, JsonObject.class);
+            String method = data.get("method").getAsString() + suffix;
+            long base = data.get("image_base").getAsLong();
+            Address imageBase = currentProgram.getImageBase();
+            Map<Address, GoInfo> recovered = new HashMap<>();
+            for (var value : data.getAsJsonArray("functions")) {
+                JsonObject raw = value.getAsJsonObject();
+                RecoveredFunction f = gson.fromJson(raw, RecoveredFunction.class);
+                if (Long.compareUnsigned(f.address(), base) < 0) {
+                    continue;
+                }
+                Address addr = imageBase.add(f.address() - base);
+                var block = currentProgram.getMemory().getBlock(addr);
+                if (block != null && block.isExecute()) {
+                    String pkg = raw.get("package").getAsString();
+                    recovered.put(addr, new GoInfo(f.name(), pkg, f.file(), f.line(), method));
+                }
+            }
+            String root = recovered.values().stream()
+                .filter(info -> info.name().equals("runtime.main") && info.file().endsWith("/src/runtime/proc.go"))
+                .map(info -> info.file().substring(0, info.file().length() - "runtime/proc.go".length()))
+                .findFirst().orElse("");
+            var entries = new ArrayList<>(recovered.entrySet());
+            FunctionManager manager = currentProgram.getFunctionManager();
+            entries.sort(Comparator.<Map.Entry<Address, GoInfo>>comparingInt(entry -> {
+                if (manager.getFunctionAt(entry.getKey()) != null) {
+                    return 0;
+                }
+                GoInfo info = entry.getValue();
+                return info.pkg().equals("main") ? 1 : info.fromStdSource(root) ? 3 : 2;
+            }).thenComparing(Map.Entry::getKey));
+            int attempts = 0;
+            for (var entry : entries) {
+                monitor.checkCancelled();
+                Address addr = entry.getKey();
+                GoInfo info = entry.getValue();
+                Function f = manager.getFunctionAt(addr);
+                if (f != null && readGoInfo(f, suffix) != null) {
+                    continue;
+                }
+                String label = SymbolUtilities.replaceInvalidChars(info.name(), true);
+                try {
+                    if (f == null) {
+                        currentProgram.getSymbolTable().createLabel(addr, label, SourceType.IMPORTED);
+                        if (attempts >= 512 || manager.getFunctionContaining(addr) != null) {
+                            continue;
+                        }
+                        attempts++;
+                        disassemble(addr);
+                        f = createFunction(addr, label);
+                    } else if (f.getSymbol().getSource() == SourceType.DEFAULT || f.getName().startsWith("FUN_")) {
+                        f.setName(label, SourceType.IMPORTED);
+                    }
+                    if (f != null) {
+                        applied.put(addr, info);
+                    }
+                } catch (InvalidInputException | DuplicateNameException ignored) {
+                    // Skip individual names Ghidra cannot represent.
+                }
+            }
+            println("Recovered " + applied.size() + " functions from " + method);
+        }
+        return applied;
     }
 
     private static int priority(GoInfo info, Set<String> stdPackages) {
@@ -127,7 +214,7 @@ public class ExportDecompiledC extends GhidraScript {
         return info.pkg().equals("main") ? 0 : 1;
     }
 
-    private static GoInfo readGoInfo(Function function) {
+    private static GoInfo readGoInfo(Function function, String suffix) {
         String comment = function.getComment();
         if (comment == null || !comment.contains(GO_INFO)) {
             return null;
@@ -152,7 +239,7 @@ public class ExportDecompiledC extends GhidraScript {
             }
         }
         String pkg = function.getParentNamespace().isGlobal() ? "" : function.getParentNamespace().getName();
-        return new GoInfo(name, pkg, file, line);
+        return new GoInfo(name, pkg, file, line, "Ghidra" + suffix);
     }
 
     private static String uniqueName(Function function, Map<String, Integer> names) {

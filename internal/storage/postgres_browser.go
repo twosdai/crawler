@@ -16,10 +16,10 @@ func writeFunctions(ctx context.Context, tx *sql.Tx, sha string, functions []Fun
 	for i, f := range functions {
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO payload_functions (payload_sha256, ordinal, name, address, callees, code,
-				recovered_name, package_name, source_file, source_line, standard_library)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) ON CONFLICT DO NOTHING`,
+				recovered_name, package_name, source_file, source_line, standard_library, symbol_source)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) ON CONFLICT DO NOTHING`,
 			sha, i, f.Name, f.Address, textArray(f.Callees), f.Code,
-			f.RecoveredName, f.Package, f.SourceFile, f.SourceLine, f.StandardLibrary); err != nil {
+			f.RecoveredName, f.Package, f.SourceFile, f.SourceLine, f.StandardLibrary, f.SymbolSource); err != nil {
 			return fmt.Errorf("save payload function: %w", err)
 		}
 	}
@@ -41,7 +41,7 @@ func (s *PostgresStore) SavePayloadFunctions(ctx context.Context, sha string, fu
 
 func (s *PostgresStore) PayloadFunctions(ctx context.Context, sha string) ([]Function, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT name, address, to_json(callees), code,
-		recovered_name, package_name, source_file, source_line, standard_library
+		recovered_name, package_name, source_file, source_line, standard_library, symbol_source
 		FROM payload_functions WHERE payload_sha256 = $1 ORDER BY ordinal`, sha)
 	if err != nil {
 		return nil, fmt.Errorf("list payload functions: %w", err)
@@ -52,7 +52,7 @@ func (s *PostgresStore) PayloadFunctions(ctx context.Context, sha string) ([]Fun
 		var f Function
 		var callees []byte
 		if err := rows.Scan(&f.Name, &f.Address, &callees, &f.Code,
-			&f.RecoveredName, &f.Package, &f.SourceFile, &f.SourceLine, &f.StandardLibrary); err != nil {
+			&f.RecoveredName, &f.Package, &f.SourceFile, &f.SourceLine, &f.StandardLibrary, &f.SymbolSource); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal(callees, &f.Callees); err != nil {

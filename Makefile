@@ -16,7 +16,7 @@ SANDBOX_BUILD := docker build --platform linux/amd64
 SANDBOX_FIXTURES := $(CURDIR)/bin/sandbox-fixtures
 
 sandbox-images:
-	$(SANDBOX_BUILD) --target ghidra -t crawler/sandbox-ghidra:12.2-3 sandbox
+	$(SANDBOX_BUILD) --target ghidra -t crawler/sandbox-ghidra:12.2-4 sandbox
 	$(SANDBOX_BUILD) --target rizin -t crawler/sandbox-rizin:0.9.1-1 sandbox
 	$(SANDBOX_BUILD) --target jadx -t crawler/sandbox-jadx:1.5.7-1 sandbox
 	$(SANDBOX_BUILD) --target yara -t crawler/sandbox-yara:4.2.3-1 sandbox
