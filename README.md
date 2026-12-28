@@ -50,6 +50,9 @@ The stack publishes only loopback ports, creates no cloud resources, and leaves
 
 ## Infrastructure defaults
 
+See [Bring up the Hetzner fleet from scratch](infra/bringup.md) to deploy without
+restoring any previous infrastructure state, keys or data.
+
 The OpenTofu scaffold models Option B: an AMD64 fleet with distributed sensors across multiple Hetzner Cloud locations. It creates no cloud resources. Future deployments must block all public sensor ingress by default (`enable_sensor_ingress = false`). After verifying the private setup and controls, enable public access to the designated sensor listeners explicitly with `enable_sensor_ingress = true`; this setting must not expose administrative or observability endpoints.
 
 ## Analysis sandbox and sessionizer checkpoint
