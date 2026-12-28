@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -19,6 +20,20 @@ import (
 )
 
 var sha = strings.Repeat("a", 64)
+
+func TestLinkCodeGoSymbols(t *testing.T) {
+	const name = "github.com/a-b/c.(*T).M"
+	got := linkCode("func(){ "+name+"(); helper()-other(); }", "", map[string]string{
+		name: "/method", "helper": "/helper", "other": "/other",
+	})
+	want := []segment{
+		{Text: "func(){ "}, {name, "/method"}, {Text: "(); "}, {"helper", "/helper"},
+		{Text: "()-"}, {"other", "/other"}, {Text: "(); }"},
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("segments = %#v, want %#v", got, want)
+	}
+}
 
 type fakeStore struct {
 	functions []storage.Function

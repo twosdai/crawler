@@ -374,7 +374,7 @@ func selectFunction(data *page, name string) bool {
 	return true
 }
 
-var identifier = regexp.MustCompile(`[A-Za-z_~][A-Za-z0-9_~]*(?:[.:/][A-Za-z_~][A-Za-z0-9_~]*)*`)
+var identifier = regexp.MustCompile(`(?:[A-Za-z0-9_~.-]+/)*(?:[A-Za-z_~][A-Za-z0-9_~-]*\.)*[A-Za-z_~][A-Za-z0-9_~]*(?:\.(?:\(\*[A-Za-z_][A-Za-z0-9_]*\)\.)?[A-Za-z_~][A-Za-z0-9_~]*|:[A-Za-z_~][A-Za-z0-9_~]*)*`)
 
 func linkCode(code, self string, urls map[string]string) []segment {
 	var out []segment
