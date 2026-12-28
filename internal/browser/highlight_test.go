@@ -14,6 +14,8 @@ func TestFunctionHighlightCallsAndEntry(t *testing.T) {
 		{Name: "main_helper"}, {Name: "socket"}, {Name: "pkg.init"}, {Name: "wWinMain", Callees: []string{"wWinMain"}},
 		{Name: "scan", Code: "syscall (3);"}, {Name: "comment", Code: `// syscall(3)
 "syscall(3)";`},
+		{Name: "FUN_1000", RecoveredName: "main.main"},
+		{Name: "FUN_2000", RecoveredName: "main.helper", Callees: []string{"FUN_2000"}},
 	}
 	index := functionIndex(functions)
 	for _, tc := range []struct {
@@ -23,6 +25,7 @@ func TestFunctionHighlightCallsAndEntry(t *testing.T) {
 	}{
 		{0, true, []string{"socket", "outside"}}, {1, false, nil}, {2, false, nil}, {3, true, nil},
 		{4, true, nil}, {5, false, []string{"syscall"}}, {6, false, nil},
+		{7, true, nil}, {8, false, nil},
 	} {
 		f := functions[tc.row]
 		h := highlightFunction(f, index, "elf")
@@ -68,6 +71,8 @@ func TestFunctionHighlightDeeperWork(t *testing.T) {
 		{storage.Function{Name: "calls", Code: code + "x++;", Callees: []string{"1", "2", "3", "4", "5"}}, true},
 		{storage.Function{Name: "repeat", Code: code + "x++;", Callees: []string{"a", "a", "b", "a", "b"}}, false},
 		{storage.Function{Name: "runtime.helper", Code: code + "if (x) {}"}, false},
+		{storage.Function{Name: "FUN_1000", RecoveredName: "runtime.work", Code: code + "if (x) {}"}, false},
+		{storage.Function{Name: "net/http.Serve", StandardLibrary: true, Code: code + "if (x) {}"}, false},
 		{storage.Function{Name: "__libc_start", Code: code + "if (x) {}"}, false},
 		{storage.Function{}, false},
 	} {

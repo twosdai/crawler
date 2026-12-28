@@ -16,11 +16,12 @@ SANDBOX_BUILD := docker build --platform linux/amd64
 SANDBOX_FIXTURES := $(CURDIR)/bin/sandbox-fixtures
 
 sandbox-images:
-	$(SANDBOX_BUILD) --target ghidra -t crawler/sandbox-ghidra:12.2-2 sandbox
+	$(SANDBOX_BUILD) --target ghidra -t crawler/sandbox-ghidra:12.2-4 sandbox
 	$(SANDBOX_BUILD) --target rizin -t crawler/sandbox-rizin:0.9.1-1 sandbox
 	$(SANDBOX_BUILD) --target jadx -t crawler/sandbox-jadx:1.5.7-1 sandbox
 	$(SANDBOX_BUILD) --target yara -t crawler/sandbox-yara:4.2.3-1 sandbox
 	$(SANDBOX_BUILD) --target fixtures --output type=local,dest=$(SANDBOX_FIXTURES) sandbox
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o $(SANDBOX_FIXTURES)/hello-go.elf ./sandbox/fixtures/go/hello.go
 
 test-sandbox: sandbox-images
 	CRAWLER_SANDBOX_FIXTURES=$(SANDBOX_FIXTURES) go test -count=1 -v -run 'RealSandbox' ./internal/pipeline ./cmd/worker

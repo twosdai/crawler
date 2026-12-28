@@ -85,13 +85,17 @@ func functionIndex(functions []storage.Function) map[string]int {
 
 func highlightFunction(f storage.Function, index map[string]int, fileType string) functionHighlights {
 	var h functionHighlights
-	switch f.Name {
+	symbol := f.RecoveredName
+	if symbol == "" {
+		symbol = f.Name
+	}
+	switch symbol {
 	case "entry", "_start", "main", "main.main", "main.init", "WinMain", "wWinMain", "DllMain", "DllEntryPoint", "start", "_main", "mainCRTStartup", "wmain":
-		h.entry = "Known entry-point name: " + f.Name
+		h.entry = "Known entry-point name: " + symbol
 	default:
-		if strings.HasSuffix(f.Name, ".init") {
-			h.entry = "Go initialization function: " + f.Name
-		} else if index[f.Name] == 0 && hasPrefix(f.Name, "entry", "main") {
+		if strings.HasSuffix(symbol, ".init") {
+			h.entry = "Go initialization function: " + symbol
+		} else if index[f.Name] == 0 && hasPrefix(symbol, "entry", "main") {
 			h.entry = "Entry-point name prefix with no callers in this payload"
 		}
 	}
@@ -117,7 +121,7 @@ func highlightFunction(f storage.Function, index map[string]int, fileType string
 	if len(f.Callees) == 0 && info.syscall {
 		h.External = []string{"syscall"}
 	}
-	if !strings.HasPrefix(f.Name, "runtime.") && !strings.HasPrefix(f.Name, "__libc_") {
+	if !f.StandardLibrary && !hasPrefix(symbol, "runtime.", "__libc_") {
 		lines := nonemptyLines(f.Code)
 		if lines >= 35 && (info.control || len(seen) >= 5 || internal >= 3) {
 			h.deep = fmt.Sprintf("%d non-empty lines, %d distinct callees (%d internal)", lines, len(seen), internal)

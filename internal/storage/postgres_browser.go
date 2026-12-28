@@ -15,9 +15,11 @@ func writeFunctions(ctx context.Context, tx *sql.Tx, sha string, functions []Fun
 	}
 	for i, f := range functions {
 		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO payload_functions (payload_sha256, ordinal, name, address, callees, code)
-			VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING`,
-			sha, i, f.Name, f.Address, textArray(f.Callees), f.Code); err != nil {
+			INSERT INTO payload_functions (payload_sha256, ordinal, name, address, callees, code,
+				recovered_name, package_name, source_file, source_line, standard_library, symbol_source)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) ON CONFLICT DO NOTHING`,
+			sha, i, f.Name, f.Address, textArray(f.Callees), f.Code,
+			f.RecoveredName, f.Package, f.SourceFile, f.SourceLine, f.StandardLibrary, f.SymbolSource); err != nil {
 			return fmt.Errorf("save payload function: %w", err)
 		}
 	}
@@ -38,7 +40,8 @@ func (s *PostgresStore) SavePayloadFunctions(ctx context.Context, sha string, fu
 }
 
 func (s *PostgresStore) PayloadFunctions(ctx context.Context, sha string) ([]Function, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT name, address, to_json(callees), code
+	rows, err := s.db.QueryContext(ctx, `SELECT name, address, to_json(callees), code,
+		recovered_name, package_name, source_file, source_line, standard_library, symbol_source
 		FROM payload_functions WHERE payload_sha256 = $1 ORDER BY ordinal`, sha)
 	if err != nil {
 		return nil, fmt.Errorf("list payload functions: %w", err)
@@ -48,7 +51,8 @@ func (s *PostgresStore) PayloadFunctions(ctx context.Context, sha string) ([]Fun
 	for rows.Next() {
 		var f Function
 		var callees []byte
-		if err := rows.Scan(&f.Name, &f.Address, &callees, &f.Code); err != nil {
+		if err := rows.Scan(&f.Name, &f.Address, &callees, &f.Code,
+			&f.RecoveredName, &f.Package, &f.SourceFile, &f.SourceLine, &f.StandardLibrary, &f.SymbolSource); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal(callees, &f.Callees); err != nil {
@@ -57,6 +61,33 @@ func (s *PostgresStore) PayloadFunctions(ctx context.Context, sha string) ([]Fun
 		functions = append(functions, f)
 	}
 	return functions, rows.Err()
+}
+
+func (s *PostgresStore) GetFunctionAnnotation(ctx context.Context, sha, key string) (*FunctionAnnotation, error) {
+	var raw []byte
+	err := s.db.QueryRowContext(ctx, `SELECT annotation FROM function_annotations
+		WHERE payload_sha256 = $1 AND prompt_key = $2`, sha, key).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("load function annotation: %w", err)
+	}
+	var annotation FunctionAnnotation
+	if err := json.Unmarshal(raw, &annotation); err != nil {
+		return nil, err
+	}
+	return &annotation, nil
+}
+
+func (s *PostgresStore) SaveFunctionAnnotation(ctx context.Context, sha, key string, annotation FunctionAnnotation) error {
+	raw, err := json.Marshal(annotation)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `INSERT INTO function_annotations (payload_sha256, prompt_key, annotation)
+		VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`, sha, key, string(raw))
+	return err
 }
 
 const payloadSummaryQuery = `
@@ -145,6 +176,31 @@ func (s *PostgresStore) PayloadsWithoutFunctions(ctx context.Context) ([]string,
 		hashes = append(hashes, sha)
 	}
 	return hashes, rows.Err()
+}
+
+// NativePayloadByPrefix resolves an explicit re-analysis target, including indexed payloads.
+func (s *PostgresStore) NativePayloadByPrefix(ctx context.Context, prefix string) (string, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT sha256 FROM payloads WHERE file_type IN ('elf', 'pe', 'macho')
+		AND starts_with(sha256, $1) ORDER BY sha256 LIMIT 2`, prefix)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = rows.Close() }()
+	var sha string
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return "", err
+		}
+		return "", ErrNotFound
+	}
+	if err := rows.Scan(&sha); err != nil {
+		return "", err
+	}
+	if rows.Next() {
+		return "", fmt.Errorf("payload hash prefix %q is ambiguous; pass the full SHA-256", prefix)
+	}
+	return sha, rows.Err()
 }
 
 // TokenLedger persists a daily AI token budget for one service.

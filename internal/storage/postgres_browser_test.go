@@ -35,7 +35,13 @@ func TestPostgresBrowserStorage(t *testing.T) {
 	if err != nil || !slices.Contains(missing, sha) {
 		t.Fatalf("missing = %v, %v", missing, err)
 	}
-	want := []Function{{Name: "main", Address: "1000", Callees: []string{`odd"name,{}`}, Code: "int main(){}"}, {Name: "a", Code: "x"}}
+	want := []Function{{Name: "main", Address: "1000", Callees: []string{`odd"name,{}`}, Code: "int main(){}",
+		RecoveredName: "main.main", Package: "main", SourceFile: "main.go", SourceLine: 42, SymbolSource: "pclntab + moduledata"},
+		{Name: "a", Code: "x", StandardLibrary: true}}
+	annotation := FunctionAnnotation{Name: "describe", Summary: "Summary", Locals: map[string]string{"x": "value"}}
+	if err := store.SaveFunctionAnnotation(ctx, sha, "key", annotation); err != nil {
+		t.Fatal(err)
+	}
 	for range 2 {
 		if err := store.SavePayloadFunctions(ctx, sha, want); err != nil {
 			t.Fatal(err)
@@ -44,6 +50,20 @@ func TestPostgresBrowserStorage(t *testing.T) {
 	got, err := store.PayloadFunctions(ctx, sha)
 	if err != nil || len(got) != 2 || got[0].Name != "main" || !slices.Equal(got[0].Callees, want[0].Callees) {
 		t.Fatalf("functions = %+v, %v", got, err)
+	}
+	if got[0].RecoveredName != "main.main" || got[0].Package != "main" || got[0].SourceFile != "main.go" ||
+		got[0].SourceLine != 42 || got[0].SymbolSource != want[0].SymbolSource || got[0].StandardLibrary || !got[1].StandardLibrary {
+		t.Fatalf("function metadata = %+v", got)
+	}
+	if found, err := store.NativePayloadByPrefix(ctx, sha); err != nil || found != sha {
+		t.Fatalf("indexed native payload = %q, %v", found, err)
+	}
+	if cached, err := store.GetFunctionAnnotation(ctx, sha, "key"); err != nil ||
+		cached == nil || cached.Name != annotation.Name || cached.Summary != annotation.Summary || cached.Locals["x"] != "value" {
+		t.Fatalf("cached annotation = %+v, %v", cached, err)
+	}
+	if cached, err := store.GetFunctionAnnotation(ctx, sha, "another-key"); err != nil || cached != nil {
+		t.Fatalf("cache miss = %+v, %v", cached, err)
 	}
 	payloads, err := store.ListPayloads(ctx, 1000, 0)
 	if err != nil {

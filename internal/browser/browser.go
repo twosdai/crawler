@@ -53,11 +53,12 @@ type Config struct {
 	Store Store
 	Auth  Authenticator
 	// Asker is nil when AI questions are not configured.
-	Asker  Asker
-	Model  string
-	User   string
-	Logger *slog.Logger
-	Now    func() time.Time
+	Asker       Asker
+	Annotations AnnotationStore
+	Model       string
+	User        string
+	Logger      *slog.Logger
+	Now         func() time.Time
 }
 
 type server struct {
@@ -95,6 +96,9 @@ type page struct {
 	Quoted                         selection
 	Callees, Callers               []link
 	Highlights                     functionHighlights
+	Annotation                     *storage.FunctionAnnotation
+	CanAnnotate                    bool
+	AnnotationError                string
 }
 
 func functionURL(sha, name, session string) string {
@@ -140,6 +144,7 @@ func NewHandler(cfg Config) (http.Handler, error) {
 	mux.HandleFunc("GET /payload/{sha}", s.private(s.payload))
 	mux.HandleFunc("GET /payload/{sha}/function", s.private(s.function))
 	mux.HandleFunc("POST /payload/{sha}/ask", s.private(s.ask))
+	mux.HandleFunc("POST /payload/{sha}/annotate", s.private(s.annotate))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
@@ -343,7 +348,11 @@ func (s *server) renderPayload(w http.ResponseWriter, status int, data page) {
 	index := functionIndex(data.Functions)
 	query := strings.ToLower(data.Query)
 	for _, f := range data.Functions {
-		if query != "" && !strings.Contains(strings.ToLower(f.Name), query) && !strings.Contains(strings.ToLower(f.Address), query) {
+		if query != "" &&
+			!strings.Contains(strings.ToLower(f.Name), query) &&
+			!strings.Contains(strings.ToLower(f.Address), query) &&
+			!strings.Contains(strings.ToLower(f.RecoveredName), query) &&
+			!strings.Contains(strings.ToLower(f.Package), query) {
 			continue
 		}
 		highlights := highlightFunction(f, index, data.Payload.FileType)
@@ -395,6 +404,11 @@ func (s *server) function(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
+	_, key := annotationInput(data.Selected, s.Model)
+	if err := s.loadAnnotation(r.Context(), &data, key); err != nil {
+		s.fail(w, err)
+		return
+	}
 	s.render(w, http.StatusOK, "function.html", data)
 }
 
@@ -438,6 +452,11 @@ func (s *server) ask(w http.ResponseWriter, r *http.Request) {
 	}
 	if data.Selected == nil {
 		s.renderPayload(w, status, data)
+		return
+	}
+	_, key := annotationInput(data.Selected, s.Model)
+	if err := s.loadAnnotation(r.Context(), &data, key); err != nil {
+		s.fail(w, err)
 		return
 	}
 	s.render(w, status, "function.html", data)

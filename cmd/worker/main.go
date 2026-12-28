@@ -40,6 +40,7 @@ type options struct {
 	s3                                          shipper.S3Options
 	jobLease                                    time.Duration
 	sandbox, once, mockAI, backfill             bool
+	backfillPayload                             string
 	aiDailyTokenBudget                          string
 	aiModel                                     string
 	aiMaxPromptBytes, aiMaxDecompiledBytes      int
@@ -60,6 +61,8 @@ func main() {
 	flag.BoolVar(&opts.mockAI, "mock-ai", false, "use the mock AI provider even if a remote provider is configured")
 	flag.BoolVar(&opts.backfill, "backfill-functions", false,
 		"index the functions of stored binaries that have none, then exit (requires -sandbox and DATABASE_URL)")
+	flag.StringVar(&opts.backfillPayload, "function-payload-prefix", "",
+		"with -backfill-functions, re-index the native payload matching a unique 12–64 character SHA-256 prefix")
 	opts.bindModelFlag(flag.CommandLine)
 	flag.StringVar(&opts.aiDailyTokenBudget, "ai-daily-token-budget", os.Getenv("CRAWLER_AI_DAILY_TOKEN_BUDGET"),
 		"remote AI token budget per worker per UTC day (0 or unset uses the default)")
@@ -135,6 +138,9 @@ func newAIProvider(opts options) (pipeline.AIProvider, error) {
 func run(ctx context.Context, opts options, databaseURL string, logger *slog.Logger, output io.Writer) error {
 	if opts.backfill {
 		return runBackfill(ctx, opts, databaseURL, logger)
+	}
+	if opts.backfillPayload != "" {
+		return errors.New("-function-payload-prefix requires -backfill-functions")
 	}
 	aiProvider, err := newAIProvider(opts)
 	if err != nil {
