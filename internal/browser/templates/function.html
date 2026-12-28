@@ -1,6 +1,7 @@
 {{template "head" .}}
 <p><a href="/payload/{{.Payload.SHA256}}{{if .Session}}?session={{.Session}}{{end}}">← {{.Payload.SHA256}}</a></p>
 <h2>{{.Selected.Name}} <small>{{.Selected.Address}}</small></h2>
+{{template "badges" .Highlights}}
 <div class="columns">
 {{template "files" .}}
 <section>
@@ -8,6 +9,10 @@
 </section>
 <aside>
 {{template "ask" .}}
+{{with .Highlights.External}}<h3>External or notable calls</h3>
+<ul class="highlight-details">{{range .}}<li><code>{{.}}</code></li>{{end}}</ul>{{end}}
+{{with .Highlights.Notable}}<h3>Notable strings and comments</h3>
+<ul class="highlight-details">{{range .}}<li><code>{{.}}</code></li>{{end}}</ul>{{end}}
 <h3>Calls</h3>
 <ul>{{range .Callees}}<li>{{if .URL}}<a href="{{.URL}}">{{.Name}}</a>{{else}}{{.Name}}{{end}}</li>{{else}}<li>none</li>{{end}}</ul>
 <h3>Called by</h3>

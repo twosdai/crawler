@@ -69,7 +69,7 @@ type server struct {
 type link struct{ Name, URL string }
 
 // segment is a run of code; URL links a reference to another function.
-type segment struct{ Text, URL string }
+type segment struct{ Text, URL, Class string }
 
 type page struct {
 	Title, Error                   string
@@ -78,6 +78,8 @@ type page struct {
 	Payloads                       []storage.PayloadSummary
 	Payload                        *storage.PayloadDetail
 	Functions                      []storage.Function
+	FunctionRows                   []functionRow
+	Filter                         string
 	Total                          int
 	PrevPage, NextPage             int
 	Reconstructed                  bool
@@ -92,6 +94,7 @@ type page struct {
 	SelectedCode, SelectedLines    string
 	Quoted                         selection
 	Callees, Callers               []link
+	Highlights                     functionHighlights
 }
 
 func functionURL(sha, name, session string) string {
@@ -332,15 +335,31 @@ func (s *server) payload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	data.Query = strings.TrimSpace(r.URL.Query().Get("q"))
+	data.Filter = r.URL.Query().Get("filter")
 	s.renderPayload(w, http.StatusOK, data)
 }
 
 func (s *server) renderPayload(w http.ResponseWriter, status int, data page) {
-	if query := strings.ToLower(data.Query); query != "" {
-		data.Functions = slices.DeleteFunc(slices.Clone(data.Functions), func(f storage.Function) bool {
-			return !strings.Contains(strings.ToLower(f.Name), query) && !strings.Contains(strings.ToLower(f.Address), query)
-		})
+	index := functionIndex(data.Functions)
+	query := strings.ToLower(data.Query)
+	for _, f := range data.Functions {
+		if query != "" && !strings.Contains(strings.ToLower(f.Name), query) && !strings.Contains(strings.ToLower(f.Address), query) {
+			continue
+		}
+		highlights := highlightFunction(f, index, data.Payload.FileType)
+		if highlights.matches(data.Filter) {
+			data.FunctionRows = append(data.FunctionRows, functionRow{f, highlights})
+		}
 	}
+	slices.SortStableFunc(data.FunctionRows, func(a, b functionRow) int {
+		if (a.Highlights.entry != "") != (b.Highlights.entry != "") {
+			if a.Highlights.entry != "" {
+				return -1
+			}
+			return 1
+		}
+		return b.Highlights.count() - a.Highlights.count()
+	})
 	s.render(w, status, "payload.html", data)
 }
 
@@ -362,23 +381,9 @@ func selectFunction(data *page, name string) bool {
 	for _, caller := range callers(data.Functions, name) {
 		data.Callers = append(data.Callers, link{caller, urls[caller]})
 	}
-	data.Code = numberLines(linkCode(selected.Code, name, urls))
+	data.Highlights = highlightFunction(selected, functionIndex(data.Functions), data.Payload.FileType)
+	data.Code = numberLines(highlightCode(selected.Code, data.Payload.FileType, name, urls))
 	return true
-}
-
-var identifier = regexp.MustCompile(`[A-Za-z_~][A-Za-z0-9_]*`)
-
-func linkCode(code, self string, urls map[string]string) []segment {
-	var out []segment
-	start := 0
-	for _, at := range identifier.FindAllStringIndex(code, -1) {
-		word := code[at[0]:at[1]]
-		if target := urls[word]; target != "" && word != self {
-			out = append(out, segment{Text: code[start:at[0]]}, segment{word, target})
-			start = at[1]
-		}
-	}
-	return append(out, segment{Text: code[start:]})
 }
 
 func (s *server) function(w http.ResponseWriter, r *http.Request) {
