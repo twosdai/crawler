@@ -83,6 +83,8 @@ func functionIndex(functions []storage.Function) map[string]int {
 	return index
 }
 
+var numberedGoInit = regexp.MustCompile(`\.init\.[0-9]+$`)
+
 func highlightFunction(f storage.Function, index map[string]int, fileType string) functionHighlights {
 	var h functionHighlights
 	symbol := f.RecoveredName
@@ -93,9 +95,14 @@ func highlightFunction(f storage.Function, index map[string]int, fileType string
 	case "entry", "_start", "main", "main.main", "main.init", "WinMain", "wWinMain", "DllMain", "DllEntryPoint", "start", "_main", "mainCRTStartup", "wmain":
 		h.entry = "Known entry-point name: " + symbol
 	default:
-		if strings.HasSuffix(symbol, ".init") {
+		switch {
+		case strings.HasSuffix(symbol, ".init"):
 			h.entry = "Go initialization function: " + symbol
-		} else if index[f.Name] == 0 && hasPrefix(symbol, "entry", "main") {
+		case numberedGoInit.MatchString(symbol):
+			if !f.StandardLibrary {
+				h.entry = "Go initialization function: " + symbol
+			}
+		case index[f.Name] == 0 && hasPrefix(symbol, "entry", "main"):
 			h.entry = "Entry-point name prefix with no callers in this payload"
 		}
 	}
