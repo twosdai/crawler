@@ -7,7 +7,30 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
+	"strconv"
 )
+
+var backendKey = regexp.MustCompile(`(?m)^\s*key\s*=\s*("[^"\r\n]+")\s*$`)
+
+func (w workspace) requireState(ctx context.Context) error {
+	config, err := w.read("backend.hcl")
+	if err != nil {
+		return err
+	}
+	matches := backendKey.FindAllSubmatch(config, -1)
+	if len(matches) != 1 {
+		return errors.New("cannot determine backend state key; refusing to delete recovery data")
+	}
+	key, err := strconv.Unquote(string(matches[0][1]))
+	if err != nil {
+		return errors.New("invalid backend state key; refusing to delete recovery data")
+	}
+	if _, err := w.s3(ctx, "Check current OpenTofu state object", "head-object", "--bucket", stateBucket, "--key="+key); err != nil {
+		return fmt.Errorf("state object missing or unreadable; refusing to delete recovery data: %w", err)
+	}
+	return nil
+}
 
 func (w workspace) s3(ctx context.Context, label string, args ...string) ([]byte, error) {
 	return w.step(ctx, label, command{name: "aws", env: w.backendEnv(),
@@ -142,6 +165,9 @@ func (w workspace) down(ctx context.Context) error {
 		if w.exists("apply-started") && !w.exists("destroy-complete") {
 			if !found[stateBucket] || !w.exists("backend.hcl") || !w.exists("terraform.tfvars.json") {
 				return errors.New("deployment state or inputs missing; refusing to delete recovery data")
+			}
+			if err := w.requireState(ctx); err != nil {
+				return err
 			}
 			if err := w.init(ctx); err != nil {
 				return err

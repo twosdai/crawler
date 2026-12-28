@@ -7,25 +7,6 @@ preserves the automation for a future operator; it is not authorization to
 recreate the fleet. No live run of this CLI was performed. Do not run
 `fleet up` or `fleet down` until the owner explicitly requests a live operation.
 
-Before using the CLI, review the outstanding findings from
-[PR #38](https://github.com/twosdai/crawler/pull/38):
-
-- Keep the Query API on loopback behind the existing private systemd socket
-  proxy. The proxy already listens on `10.20.0.3:8080`; binding the Go API to
-  that same address would conflict. Verify the full path on an authorized run.
-- Grafana can report an existing Daniel account as HTTP 412. Also, when no
-  optional dashboard password is supplied, the current CLI only creates
-  credentials for Grafana's admin account.
-- Teardown checks for the state bucket, not the current state object
-  (`prod/crawler.tfstate`). Do not purge the buckets when state is missing or
-  unreadable until the project inventory has been independently verified.
-  Also review graceful OpenTofu cancellation so it can release its S3 lock.
-- If a node is replaced at the same overlay IP, its pinned SSH key can go
-  stale. Refresh only after confirming the replacement and its authenticated
-  WireGuard peer; don't disable host-key checks globally.
-- Keep the deployment's S3 credentials off the nodes. Supply separate scoped
-  sensor and worker credentials if artifact transfer is needed.
-
 ## Commands for an authorized future deployment
 
 Run these commands from the repository root on a Linux controller with Go, Make,
@@ -54,8 +35,9 @@ Optional secrets:
   credentials. Without both pairs, the artifact bucket is created but
   transfer is disabled.
 - Set `CRAWLER_DASHBOARD_PASSWORD` (or `CRAWLER_GRAFANA_DANIEL_PASSWORD`) to
-  create Daniel's private Grafana/browser login. Otherwise use the generated
-  Grafana admin credentials from the vault. Supply `OPENROUTER_API_KEY` only
+  choose the password for Daniel's private Grafana/browser login. Otherwise the
+  CLI generates the password and stores it in the encrypted vault.
+  Supply `OPENROUTER_API_KEY` only
   if the deployment is approved to use remote AI.
 
 ```sh
@@ -72,8 +54,9 @@ the authenticated tunnel. No console step is needed. Keep
 `~/.crawler-fleet` (or `--state-dir /absolute/path`) outside the checkout.
 Protect both the workspace and state bucket: sensitive values are redacted in
 plans but node keys are present in cloud-init user data and remote state.
-Reuse the same workspace to retry or tear down. Recover the generated admin
-password and read-scoped Query API key from the Ansible vault in a private session.
+Reuse the same workspace to retry or tear down. Recover Daniel's password
+(`fleet_dashboard_password`) and the read-scoped Query API key from the
+Ansible vault in a private session.
 
 On the controller's WireGuard tunnel, Grafana, the malware browser and Query
 API are at `10.20.0.3` on ports `3000`, `8090` and `8080`, respectively.

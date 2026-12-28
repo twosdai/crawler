@@ -197,7 +197,18 @@ func (w workspace) vault(ctx context.Context, keys map[string]identity) error {
 		}
 	}
 	if w.exists("vault.yml") {
-		return nil
+		data, err := w.run(ctx, command{name: "ansible-vault", args: []string{"view", "--vault-password-file", w.path("vault.pass"), w.path("vault.yml")}})
+		if err != nil {
+			return err
+		}
+		var vars map[string]any
+		if err := json.Unmarshal(data, &vars); err != nil || vars == nil {
+			return errors.New("invalid fleet vault contents")
+		}
+		if password, _ := vars["fleet_dashboard_password"].(string); password != "" {
+			return nil
+		}
+		return w.saveVault(ctx, vars)
 	}
 	secrets := make(map[string]string)
 	for _, name := range []string{"crawler_postgres_password", "crawler_grafana_password", "crawler_redis_password", "crawler_grafana_postgres_password", "api_key", "shipper_key"} {
@@ -230,14 +241,23 @@ func (w workspace) vault(ctx context.Context, keys map[string]identity) error {
 	for _, name := range []string{"crawler_postgres_password", "crawler_grafana_password", "crawler_redis_password", "crawler_grafana_postgres_password"} {
 		vars[name] = secrets[name]
 	}
-	if w.c.dashboard != "" {
-		vars["fleet_dashboard_password"] = w.c.dashboard
-		vars["fleet_dashboard_enabled"] = true
-	}
 	if w.c.openRouter != "" {
 		vars["crawler_worker_mock_ai"], vars["crawler_browser_ai_enabled"] = false, true
 		vars["crawler_worker_llm_api_key"], vars["crawler_browser_llm_api_key"] = w.c.openRouter, w.c.openRouter
 	}
+	return w.saveVault(ctx, vars)
+}
+
+func (w workspace) saveVault(ctx context.Context, vars map[string]any) error {
+	password := w.c.dashboard
+	if password == "" {
+		var err error
+		password, err = randomHex(32)
+		if err != nil {
+			return err
+		}
+	}
+	vars["fleet_dashboard_password"] = password
 	b, err := json.Marshal(vars)
 	if err != nil {
 		return err

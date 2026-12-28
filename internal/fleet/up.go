@@ -15,9 +15,10 @@ import (
 )
 
 type host struct {
-	Address string `json:"wg_ip"`
-	Public  string `json:"public_ip"`
-	Device  string `json:"crawler_data_device"`
+	ID      json.Number `json:"id"`
+	Address string      `json:"wg_ip"`
+	Public  string      `json:"public_ip"`
+	Device  string      `json:"crawler_data_device"`
 }
 
 var volumePath = regexp.MustCompile(`^/dev/disk/by-id/scsi-0HC_Volume_[0-9]+$`)
@@ -42,7 +43,8 @@ func readInventory(data []byte) (map[string]host, error) {
 		h := hosts[name]
 		overlay, e1 := netip.ParseAddr(h.Address)
 		public, e2 := netip.ParseAddr(h.Public)
-		if e1 != nil || e2 != nil || !public.Is4() || !netip.MustParsePrefix("10.20.0.0/24").Contains(overlay) || h.Address == "10.20.0.1" || seen[h.Address] {
+		id, idErr := h.ID.Int64()
+		if idErr != nil || id <= 0 || e1 != nil || e2 != nil || !public.Is4() || !netip.MustParsePrefix("10.20.0.0/24").Contains(overlay) || h.Address == "10.20.0.1" || seen[h.Address] {
 			return nil, fmt.Errorf("invalid or missing inventory address for %s", name)
 		}
 		seen[h.Address] = true
@@ -62,7 +64,40 @@ func (w workspace) refreshInventory(ctx context.Context) (map[string]host, error
 	if err != nil {
 		return nil, err
 	}
+	if err := w.refreshPins(ctx, hosts); err != nil {
+		return nil, err
+	}
 	return hosts, w.write("hosts.json", b)
+}
+
+func (w workspace) refreshPins(ctx context.Context, hosts map[string]host) error {
+	if !w.exists("known_hosts") {
+		return nil
+	}
+	b, err := w.read("hosts.json")
+	if err != nil {
+		return err
+	}
+	previous, err := readInventory(b)
+	if err != nil {
+		return err
+	}
+	oldIDs := make(map[string]json.Number)
+	for _, name := range nodes {
+		h := previous[name]
+		oldIDs[h.Address] = h.ID
+	}
+	for _, name := range nodes {
+		h := hosts[name]
+		if id, ok := oldIDs[h.Address]; ok && id != h.ID {
+			if _, err := w.step(ctx, "Remove old SSH pin for replaced "+name, command{name: "ssh-keygen",
+				args: []string{"-R", h.Address, "-f", w.path("known_hosts")}}); err != nil {
+				return err
+			}
+		}
+	}
+	// The next SSH connection still uses the authenticated WireGuard interface.
+	return nil
 }
 
 const tunnel = "crawler-fleet"
@@ -151,7 +186,11 @@ func (w workspace) ansible(ctx context.Context, name string, local bool) error {
 	}
 	args := []string{"-i", w.path("hosts.json"), "--private-key", w.path("deploy"), "-u", "crawler", "--vault-password-file", w.path("vault.pass"),
 		"--ssh-common-args", "-F /dev/null -o BindInterface=" + tunnel + " -o UserKnownHostsFile=" + w.path("known_hosts") + " -o GlobalKnownHostsFile=/dev/null -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes",
-		"-e", "@" + w.path("vault.yml"), file}
+		"-e", "@" + w.path("vault.yml")}
+	if name == "platform" {
+		args = append(args, "-e", `{"crawler_api_bind_wireguard":true}`)
+	}
+	args = append(args, file)
 	env := []string{"ANSIBLE_CONFIG=" + filepath.Join(w.c.root, "infra/ansible/ansible.cfg")}
 	if name == "prepare" {
 		env = append(env, "FLEET_WORKER_ACCESS="+w.c.workerAccess, "FLEET_WORKER_SECRET="+w.c.workerSecret,
@@ -234,6 +273,7 @@ func (w workspace) up(ctx context.Context) error {
 		}
 	}
 	_, _ = fmt.Fprintln(w.out, "Fleet ready over WireGuard: Grafana :3000, Query API :8080, browser :8090 on 10.20.0.3")
+	_, _ = fmt.Fprintf(w.out, "Daniel's dashboard password is in %s\n", w.path("vault.yml"))
 	return nil
 }
 
@@ -301,11 +341,11 @@ func (w workspace) dashboard(ctx context.Context) error {
 		"ansible.builtin.uri": map[string]any{
 			"url": "http://10.20.0.3:3000/api/admin/users", "method": "POST", "body_format": "json",
 			"url_username": "admin", "url_password": "{{ crawler_grafana_password }}", "force_basic_auth": true,
-			"status_code": []int{200, 409}, "use_proxy": false,
+			"status_code": []int{200, 409, 412}, "use_proxy": false,
 			"body": map[string]string{"name": "Daniel", "email": "daniel@localhost", "login": "daniel", "password": "{{ fleet_dashboard_password }}"},
 		},
-		"when": "fleet_dashboard_enabled | default(false)", "no_log": true, "register": "fleet_grafana_user",
-		"until": "fleet_grafana_user.status | default(0) in [200, 409]", "retries": 15, "delay": 2,
+		"no_log": true, "register": "fleet_grafana_user",
+		"until": "fleet_grafana_user.status | default(0) in [200, 409, 412]", "retries": 15, "delay": 2,
 	}
 	if err := w.writeJSON("dashboard.json", []any{map[string]any{"name": "Set up dashboard account", "hosts": "platform_nodes", "gather_facts": false, "tasks": []any{task}}}); err != nil {
 		return err

@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strings"
 	"syscall"
+	"time"
 )
 
 var safePath = regexp.MustCompile(`^/[a-zA-Z0-9_./-]+$`)
@@ -40,6 +41,11 @@ func Run(ctx context.Context, args []string, env func(string) string, out io.Wri
 
 func runCommand(ctx context.Context, c command) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, c.name, c.args...)
+	if c.name == "tofu" {
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
+		cmd.WaitDelay = 30 * time.Second
+	}
 	cmd.Stdin = bytes.NewReader(c.input)
 	for _, entry := range os.Environ() {
 		name, _, _ := strings.Cut(entry, "=")
