@@ -59,6 +59,7 @@ type StaticAnalysisResult struct {
 	IOCs                IOCSet             `json:"iocs"`
 	SandboxIsolated     bool               `json:"sandbox_isolated"`
 	Warnings            []string           `json:"warnings,omitempty"`
+	TruncatedELF        bool               `json:"truncated_elf,omitempty"`
 	// Incomplete marks a result that must not be cached because a scan did not run.
 	Incomplete bool `json:"incomplete,omitempty"`
 }
@@ -535,7 +536,8 @@ func (a *StaticAnalyzer) analyze(ctx context.Context, filename string, data []by
 
 	switch format {
 	case FormatELF:
-		if truncatedELF(data) {
+		res.TruncatedELF = truncatedELF(data)
+		if res.TruncatedELF {
 			res.Warnings = append(res.Warnings, "truncated ELF capture: ELF data extends past EOF")
 		}
 		inspectELF(data, &res)

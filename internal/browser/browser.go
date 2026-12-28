@@ -329,6 +329,12 @@ func (s *server) load(r *http.Request) (page, error) {
 	data.TruncatedELF = slices.ContainsFunc(functions, func(f storage.Function) bool {
 		return f.SymbolSource == pipeline.TruncatedELF || strings.HasPrefix(f.SymbolSource, pipeline.TruncatedELF+": ")
 	})
+	if summary, ok := strings.CutPrefix(payload.DecompiledSummary, pipeline.TruncatedELFSummaryPrefix); payload.FileType == "elf" && ok {
+		payloadCopy := *payload
+		payloadCopy.DecompiledSummary = summary
+		payload = &payloadCopy
+		data.Payload, data.TruncatedELF = payload, true
+	}
 	if len(functions) == 0 && slices.Contains([]string{"elf", "pe", "macho"}, payload.FileType) {
 		data.Functions = pipeline.ParseDecompiledC(payload.DecompiledSummary)
 		data.Reconstructed = len(data.Functions) > 0

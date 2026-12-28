@@ -6,7 +6,10 @@ import (
 	"encoding/binary"
 )
 
-const TruncatedELF = "truncated_elf"
+const (
+	TruncatedELF              = "truncated_elf"
+	TruncatedELFSummaryPrefix = "// Truncated ELF capture — ELF data extends past EOF; partial decompilation only.\n"
+)
 
 func truncatedELF(data []byte) bool {
 	if len(data) < elf.EI_NIDENT || !bytes.HasPrefix(data, []byte(elf.ELFMAG)) {

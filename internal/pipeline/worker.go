@@ -164,7 +164,7 @@ func (o *Orchestrator) analysisVersion() AnalysisVersion {
 	}
 	return AnalysisVersion{
 		ModelVersion:   modelVersion,
-		SandboxVersion: sandboxVersion,
+		SandboxVersion: sandboxVersion + ";analysis=elf-bounds-v1",
 	}
 }
 

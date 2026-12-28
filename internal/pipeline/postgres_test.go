@@ -79,7 +79,7 @@ func TestPostgresPipeline(t *testing.T) {
 		t.Fatalf("finish sanitized job: %v", err)
 	}
 	dedup := NewPostgresDedupStore(workerDB)
-	defaultVersion := AnalysisVersion{ModelVersion: "mock-deterministic-v1", SandboxVersion: "static-only"}
+	defaultVersion := AnalysisVersion{ModelVersion: "mock-deterministic-v1", SandboxVersion: "static-only;analysis=elf-bounds-v1"}
 	if _, found, err := dedup.LookupSession(ctx, sha256.Sum256(nil), defaultVersion); err != nil || found {
 		t.Fatalf("empty dedup store: found=%v, err=%v", found, err)
 	}

@@ -351,6 +351,17 @@ func TestTruncatedELFStatusPreservesFunctionView(t *testing.T) {
 	}
 }
 
+func TestTruncatedELFFallbackSummary(t *testing.T) {
+	h := newHarness(t, fakeStore{summary: pipeline.TruncatedELFSummaryPrefix + "void FUN_401000(void)\n{\n}\n"}, nil)
+	h.signIn(t)
+	rec := h.do("GET", functionURL(sha, "FUN_401000", ""), nil)
+	body := rec.Body.String()
+	if rec.Code != http.StatusOK || !strings.Contains(body, "partial decompilation only.") ||
+		!strings.Contains(body, `class="tok-type">void</span>`) || strings.Contains(body, "Recovered Go symbol") {
+		t.Fatalf("fallback status or code missing: %d %s", rec.Code, body)
+	}
+}
+
 func TestScriptListingSyntax(t *testing.T) {
 	h := newHarness(t, fakeStore{fileType: "bash", summary: "# Header\nif true; then echo \"example\"; fi\n"}, nil)
 	h.signIn(t)
