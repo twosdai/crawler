@@ -1,5 +1,33 @@
 # Bring the Hetzner fleet up or down
 
+## Handoff: fleet off; do not run
+
+The previous fleet and both S3 buckets were torn down under TASK-34. TASK-35
+preserves the automation for a future operator; it is not authorization to
+recreate the fleet. No live run of this CLI was performed. Do not run
+`fleet up` or `fleet down` until the owner explicitly requests a live operation.
+
+Before using the CLI, review the outstanding findings from
+[PR #38](https://github.com/twosdai/crawler/pull/38):
+
+- Keep the Query API on loopback behind the existing private systemd socket
+  proxy. The proxy already listens on `10.20.0.3:8080`; binding the Go API to
+  that same address would conflict. Verify the full path on an authorized run.
+- Grafana can report an existing Daniel account as HTTP 412. Also, when no
+  optional dashboard password is supplied, the current CLI only creates
+  credentials for Grafana's admin account.
+- Teardown checks for the state bucket, not the current state object
+  (`prod/crawler.tfstate`). Do not purge the buckets when state is missing or
+  unreadable until the project inventory has been independently verified.
+  Also review graceful OpenTofu cancellation so it can release its S3 lock.
+- If a node is replaced at the same overlay IP, its pinned SSH key can go
+  stale. Refresh only after confirming the replacement and its authenticated
+  WireGuard peer; don't disable host-key checks globally.
+- Keep the deployment's S3 credentials off the nodes. Supply separate scoped
+  sensor and worker credentials if artifact transfer is needed.
+
+## Commands for an authorized future deployment
+
 Run these commands from the repository root on a Linux controller with Go, Make,
 OpenTofu, AWS CLI, Ansible, Docker with Buildx, OpenSSH, curl, and WireGuard.
 The controller needs noninteractive `sudo` for WireGuard and a publicly
