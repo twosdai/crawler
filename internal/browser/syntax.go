@@ -128,7 +128,7 @@ func (lang syntax) token(code string, at int, self string, urls map[string]strin
 		word := s[:end]
 		key := " " + word + " "
 		switch {
-		case word != self && urls[word] != "":
+		case word != self && urls[word] != "" && !memberAccessBefore(code[:at]):
 			return end, tokFunc, urls[word]
 		case strings.Contains(lang.keywords, key):
 			return end, tokKeyword, ""

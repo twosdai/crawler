@@ -47,6 +47,26 @@ func TestHighlightCode(t *testing.T) {
 	}
 }
 
+func TestHighlightCodeDoesNotLinkUnmatchedMembers(t *testing.T) {
+	code := "ops.run(); ops->run(); ops . run(); (ops) -> run(); indexed.run(); run();"
+	urls := map[string]string{"run": "/standalone", "indexed.run": "/qualified"}
+	var calls []segment
+	for _, s := range highlightCode(code, "elf", "", urls) {
+		if s.Class == tokFunc {
+			calls = append(calls, s)
+		}
+	}
+	want := []segment{
+		{Text: "run", Class: tokFunc}, {Text: "run", Class: tokFunc},
+		{Text: "run", Class: tokFunc}, {Text: "run", Class: tokFunc},
+		{Text: "indexed.run", URL: "/qualified", Class: tokFunc},
+		{Text: "run", URL: "/standalone", Class: tokFunc},
+	}
+	if !slices.Equal(calls, want) {
+		t.Errorf("calls = %#v; want %#v", calls, want)
+	}
+}
+
 func TestNumberLinesPreservesSyntaxAndLinks(t *testing.T) {
 	lines := numberLines(highlightCode("/* on\ntwo */\n\nhelper()\n", "pe", "", map[string]string{"helper": "/helper"}))
 	if len(lines) != 5 || lines[4].Number != 5 || len(lines[2].Segments) != 0 || len(lines[4].Segments) != 0 {
