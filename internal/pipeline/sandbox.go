@@ -82,7 +82,7 @@ type SandboxConfig struct {
 func DefaultSandboxConfig() SandboxConfig {
 	return SandboxConfig{
 		DockerBinary: "docker",
-		GhidraImage:  "crawler/sandbox-ghidra:12.2-2",
+		GhidraImage:  "crawler/sandbox-ghidra:12.2-3",
 		RizinImage:   "crawler/sandbox-rizin:0.9.1-1",
 		JadxImage:    "crawler/sandbox-jadx:1.5.7-1",
 		YaraImage:    "crawler/sandbox-yara:4.2.3-1",
@@ -360,6 +360,7 @@ func (r *DockerSandboxRunner) Decompile(ctx context.Context, format PayloadForma
 			"analyzeHeadless", "/tmp/ghidra_proj", "sample",
 			"-import", "/input/" + safeName,
 			"-scriptPath", "/opt/crawler/scripts",
+			"-preScript", "EnableGoAnalysis.java",
 			"-postScript", "ExportDecompiledC.java", "/output/decompiled.c", "/output/functions.jsonl",
 			"-deleteProject",
 		}

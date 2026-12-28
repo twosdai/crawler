@@ -87,3 +87,32 @@ func TestRealSandboxHasNoNetwork(t *testing.T) {
 		t.Errorf("network interfaces = %v, want only lo", got)
 	}
 }
+
+func TestRealSandboxRecoversGoFunctions(t *testing.T) {
+	const name = "hello-go.elf"
+	data := sandboxFixture(t, name)
+	runner, err := NewDockerSandboxRunner(DefaultSandboxConfig(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := runner.Decompile(context.Background(), FormatELF, name, data)
+	if err != nil || result.Tool != "ghidra" {
+		t.Fatalf("decompile: tool = %q, error = %v", result.Tool, err)
+	}
+	// The user functions must make the bounded export, which is easily filled by
+	// the runtime in the binary's original address order.
+	mainIndex := slices.IndexFunc(result.Functions, func(f storage.Function) bool {
+		return f.RecoveredName == "main.main"
+	})
+	runtimeIndex := slices.IndexFunc(result.Functions, func(f storage.Function) bool {
+		return f.StandardLibrary && f.Package == "runtime"
+	})
+	if mainIndex < 0 || runtimeIndex < 0 || mainIndex >= runtimeIndex {
+		t.Fatalf("main index = %d, runtime index = %d; exported %d functions", mainIndex, runtimeIndex, len(result.Functions))
+	}
+	main := result.Functions[mainIndex]
+	if main.Package != "main" || main.StandardLibrary || !strings.HasSuffix(main.SourceFile, "/hello.go") ||
+		main.SourceLine <= 0 || !slices.Contains(main.Callees, "main.showBanner") || !strings.Contains(main.Code, "main.showBanner") {
+		t.Fatalf("main = %+v", main)
+	}
+}

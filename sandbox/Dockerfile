@@ -35,6 +35,7 @@ RUN mkdir /opt/rizin && tar -C /opt/rizin -xJf /dl/rizin.tar.xz
 FROM ${JDK} AS ghidra
 COPY --from=ghidra-dist /opt/ghidra /opt/ghidra
 COPY --chmod=0755 scripts/analyzeHeadless /usr/local/bin/analyzeHeadless
+COPY scripts/EnableGoAnalysis.java /opt/crawler/scripts/EnableGoAnalysis.java
 COPY --chmod=0755 scripts/ExportDecompiledC.java /opt/crawler/scripts/ExportDecompiledC.java
 # The JVM takes user.home from passwd, which the sandbox uid may not have or cannot write.
 ENV HOME=/tmp/home JAVA_TOOL_OPTIONS=-Duser.home=/tmp/home

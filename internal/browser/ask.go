@@ -65,7 +65,7 @@ func buildAskInput(question string, p *storage.PayloadDetail, functions []storag
 			data.Names = append(data.Names, f.Name)
 		}
 		ordered := slices.Clone(functions)
-		slices.SortStableFunc(ordered, func(a, b storage.Function) int { return rank(a.Name) - rank(b.Name) })
+		slices.SortStableFunc(ordered, func(a, b storage.Function) int { return rank(a) - rank(b) })
 		for _, f := range first(ordered, 6) {
 			data.Functions = append(data.Functions, askFunction{Name: f.Name, Address: f.Address, Code: truncate(f.Code, 2<<10)})
 		}
@@ -123,9 +123,12 @@ func around(code, lines string) string {
 	return truncate(strings.TrimSuffix(all[0], "\n"), 200) + "\n...\n" + code[cut:]
 }
 
-func rank(name string) int {
-	switch name {
-	case "main":
+func rank(f storage.Function) int {
+	if f.StandardLibrary {
+		return 3
+	}
+	switch f.Name {
+	case "main", "main.main":
 		return 0
 	case "entry", "_start":
 		return 1

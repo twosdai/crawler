@@ -63,10 +63,21 @@ type PayloadDetail struct {
 }
 
 type Function struct {
-	Name    string   `json:"name"`
-	Address string   `json:"address"`
-	Callees []string `json:"callees"`
-	Code    string   `json:"code"`
+	Name            string   `json:"name"`
+	Address         string   `json:"address"`
+	Callees         []string `json:"callees"`
+	Code            string   `json:"code"`
+	RecoveredName   string   `json:"recovered_name,omitempty"`
+	Package         string   `json:"package,omitempty"`
+	SourceFile      string   `json:"source_file,omitempty"`
+	SourceLine      int      `json:"source_line,omitempty"`
+	StandardLibrary bool     `json:"standard_library,omitempty"`
+}
+
+type FunctionAnnotation struct {
+	Name    string            `json:"name,omitempty"`
+	Summary string            `json:"summary"`
+	Locals  map[string]string `json:"locals,omitempty"`
 }
 
 // SessionSummary is an attack session that captured at least one file.

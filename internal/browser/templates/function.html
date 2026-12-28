@@ -1,12 +1,29 @@
 {{template "head" .}}
 <p><a href="/payload/{{.Payload.SHA256}}{{if .Session}}?session={{.Session}}{{end}}">← {{.Payload.SHA256}}</a></p>
-<h2>{{.Selected.Name}} <small>{{.Selected.Address}}</small></h2>
+<h2>{{if .Selected.RecoveredName}}{{.Selected.RecoveredName}}{{else}}{{.Selected.Name}}{{end}} <small>{{.Selected.Address}}</small></h2>
+{{with .Selected}}{{if .RecoveredName}}
+<p>Recovered Go symbol{{if .Package}} · package <code>{{.Package}}</code>{{end}}{{if .StandardLibrary}} · standard library{{else if .Package}} · application / dependency{{end}}{{if .SourceFile}} · <code>{{.SourceFile}}{{if .SourceLine}}:{{.SourceLine}}{{end}}</code>{{end}}</p>
+{{end}}{{end}}
 <div class="columns">
 {{template "files" .}}
 <section>
 {{template "code" .}}
 </section>
 <aside>
+{{if or .CanAnnotate .Annotation .AnnotationError}}
+<h3>AI-generated notes</h3>
+{{if .AnnotationError}}<p role="alert">{{.AnnotationError}}</p>{{end}}
+{{with .Annotation}}
+<p>{{.Summary}}</p>
+{{if .Name}}<p>AI-suggested function name: <code>{{.Name}}</code></p>{{end}}
+{{if .Locals}}<p>AI-suggested local names:</p>
+<ul>{{range $old, $new := .Locals}}<li><code>{{$old}}</code> → <code>{{$new}}</code></li>{{end}}</ul>{{end}}
+{{else}}{{if .CanAnnotate}}
+<form method="post" action="/payload/{{.Payload.SHA256}}/annotate{{if .Session}}?session={{.Session}}{{end}}">
+<input type="hidden" name="name" value="{{.Selected.Name}}">
+<button>Generate summary and name suggestions</button>
+</form>
+{{end}}{{end}}{{end}}
 {{template "ask" .}}
 <h3>Calls</h3>
 <ul>{{range .Callees}}<li>{{if .URL}}<a href="{{.URL}}">{{.Name}}</a>{{else}}{{.Name}}{{end}}</li>{{else}}<li>none</li>{{end}}</ul>

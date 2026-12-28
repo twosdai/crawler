@@ -73,7 +73,7 @@ func serve(ctx context.Context, server *http.Server) error {
 }
 
 func newHandler(cfg config, store *storage.PostgresStore) (http.Handler, error) {
-	options := browser.Config{Store: store, Auth: browser.GrafanaAuth{URL: cfg.grafanaURL}, User: cfg.user, Model: cfg.model}
+	options := browser.Config{Store: store, Annotations: store, Auth: browser.GrafanaAuth{URL: cfg.grafanaURL}, User: cfg.user, Model: cfg.model}
 	if cfg.apiKey != "" {
 		provider, err := pipeline.NewOpenAICompatibleProvider(pipeline.OpenAICompatibleConfig{
 			Endpoint: cfg.endpoint, APIKey: cfg.apiKey, Model: cfg.model,
@@ -133,6 +133,12 @@ func loadConfig(args []string, getenv func(string) string) (config, error) {
 			}
 		case !errors.Is(err, os.ErrNotExist):
 			return cfg, fmt.Errorf("read llm-api-key credential: %w", err)
+		}
+	}
+	if cfg.apiKey != "" {
+		u, err := url.Parse(cfg.endpoint)
+		if err != nil || u.Scheme != "https" || !strings.EqualFold(u.Host, "openrouter.ai") || u.User != nil {
+			return cfg, errors.New("browser AI endpoint must be HTTPS on openrouter.ai")
 		}
 	}
 	return cfg, nil

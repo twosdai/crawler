@@ -129,6 +129,7 @@ func newHarness(t *testing.T, store Store, asker Asker) *harness {
 	h := &harness{auth: &fakeAuth{}, now: time.Unix(1_800_000_000, 0)}
 	cfg := Config{Store: store, Auth: h.auth, User: "daniel", Model: "m", Asker: asker,
 		Now: func() time.Time { return h.now }, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	cfg.Annotations, _ = store.(AnnotationStore)
 	var err error
 	if h.handler, err = NewHandler(cfg); err != nil {
 		t.Fatal(err)
