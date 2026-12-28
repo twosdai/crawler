@@ -16,6 +16,9 @@ func TestFunctionHighlightCallsAndEntry(t *testing.T) {
 "syscall(3)";`},
 		{Name: "FUN_1000", RecoveredName: "main.main"},
 		{Name: "FUN_2000", RecoveredName: "main.helper", Callees: []string{"FUN_2000"}},
+		{Name: "unindexed_syscall", Callees: []string{"outside"}, Code: "outside(); syscall(3); syscall(4);"},
+		{Name: "indexed_syscall", Callees: []string{"syscall", "outside"}, Code: "syscall(3); outside();"},
+		{Name: "member_syscall", Callees: []string{"outside"}, Code: "outside(); ops->syscall(3); ops.syscall(4);"},
 	}
 	index := functionIndex(functions)
 	for _, tc := range []struct {
@@ -26,6 +29,7 @@ func TestFunctionHighlightCallsAndEntry(t *testing.T) {
 		{0, true, []string{"socket", "outside"}}, {1, false, nil}, {2, false, nil}, {3, true, nil},
 		{4, true, nil}, {5, false, []string{"syscall"}}, {6, false, nil},
 		{7, true, nil}, {8, false, nil},
+		{9, false, []string{"outside", "syscall"}}, {10, false, []string{"syscall", "outside"}}, {11, false, []string{"outside"}},
 	} {
 		f := functions[tc.row]
 		h := highlightFunction(f, index, "elf")

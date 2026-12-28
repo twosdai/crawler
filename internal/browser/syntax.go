@@ -61,6 +61,11 @@ func wordStart(c byte) bool {
 
 func wordPart(c byte) bool { return wordStart(c) || digit(c) }
 
+func memberAccessBefore(prefix string) bool {
+	prefix = strings.TrimRight(prefix, " \t\r\n")
+	return strings.HasSuffix(prefix, ".") || strings.HasSuffix(prefix, "->")
+}
+
 func lineEnd(s string) int {
 	if i := strings.IndexByte(s, '\n'); i >= 0 {
 		return i

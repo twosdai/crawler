@@ -118,8 +118,8 @@ func highlightFunction(f storage.Function, index map[string]int, fileType string
 
 	info := scanFunctionCode(f.Code, fileType)
 	h.Notable = info.examples
-	if len(f.Callees) == 0 && info.syscall {
-		h.External = []string{"syscall"}
+	if info.syscall && !slices.Contains(h.External, "syscall") {
+		h.External = append(h.External, "syscall")
 	}
 	if !f.StandardLibrary && !hasPrefix(symbol, "runtime.", "__libc_") {
 		lines := nonemptyLines(f.Code)
@@ -182,6 +182,7 @@ func scanFunctionCode(code, fileType string) codeHighlights {
 	var notable, readable []string
 	for at := 0; at < len(code); {
 		size, class, _ := lang.token(code, at, "", nil)
+		start := at
 		text := code[at : at+size]
 		at += size
 		switch class {
@@ -191,7 +192,7 @@ func scanFunctionCode(code, fileType string) codeHighlights {
 				info.control = true
 			}
 		case tokFunc:
-			info.syscall = info.syscall || text == "syscall"
+			info.syscall = info.syscall || text == "syscall" && !memberAccessBefore(code[:start])
 		case tokString, tokComment:
 			example := notableText(text, class)
 			if example == "" || slices.Contains(notable, example) || slices.Contains(readable, example) {
