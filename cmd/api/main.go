@@ -102,7 +102,7 @@ func loadConfig(getenv func(string) string) (listenerConfig, api.Config, error) 
 	var cfg api.Config
 	listener := listenerConfig{
 		addr: getenv("API_ADDR"), certFile: getenv("API_TLS_CERT_FILE"), keyFile: getenv("API_TLS_KEY_FILE"),
-		databaseURL: getenv("DATABASE_URL"),
+		databaseURL: storage.Credential(getenv, "database-url", "DATABASE_URL"),
 	}
 	if listener.addr == "" {
 		listener.addr = "127.0.0.1:8080"
@@ -140,7 +140,7 @@ func loadConfig(getenv func(string) string) (listenerConfig, api.Config, error) 
 		}
 		cfg.RateLimitRPM = int(rpm)
 	}
-	cfg.Keys, err = parseKeys(getenv("API_KEYS"))
+	cfg.Keys, err = parseKeys(storage.Credential(getenv, "api-keys", "API_KEYS"))
 	return listener, cfg, err
 }
 

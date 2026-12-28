@@ -74,7 +74,13 @@ write_files:
       set -eu
       umask 077
       install -d -m 0700 /etc/wireguard
-      test -s /etc/wireguard/private.key || wg genkey > /etc/wireguard/private.key
+      if [ ! -s /etc/wireguard/private.key ]; then
+%{ if node_key != "" ~}
+        printf '%s\n' ${jsonencode(node_key)} > /etc/wireguard/private.key
+%{ else ~}
+        wg genkey > /etc/wireguard/private.key
+%{ endif ~}
+      fi
       if [ ! -e /etc/wireguard/wg0.conf ]; then
         {
           printf '[Interface]\nAddress = %s/32\nListenPort = 51820\nPrivateKey = %s\n' "${wg_ip}" "$(cat /etc/wireguard/private.key)"

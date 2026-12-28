@@ -1,6 +1,6 @@
 TOFU_DIR := infra/tofu
 
-.PHONY: lint test build tofu-fmt tofu-validate tofu-test ansible-lint check sandbox-images test-sandbox
+.PHONY: lint test build tofu-fmt tofu-validate tofu-test ansible-lint check sandbox-images test-sandbox fleet-up fleet-down
 
 lint:
 	golangci-lint run ./...
@@ -10,6 +10,12 @@ test:
 
 build:
 	go build ./...
+
+fleet-up:
+	go run ./cmd/fleet up $(FLEET_FLAGS)
+
+fleet-down:
+	go run ./cmd/fleet down $(if $(filter 1,$(CONFIRM)),--yes) $(FLEET_FLAGS)
 
 # Tags must match DefaultSandboxConfig; bump the suffix when sandbox/ changes.
 SANDBOX_BUILD := docker build --platform linux/amd64

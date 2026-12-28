@@ -16,6 +16,33 @@ mock_provider "hcloud" {
   }
 }
 
+run "fleet_bootstrap_keeps_ssh_private_and_user_data_sensitive" {
+  command = plan
+
+  variables {
+    wireguard_admin_peer = {
+      public_key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+      endpoint   = "192.0.2.1:51820"
+      wg_ip      = "10.20.0.1"
+    }
+    wireguard_node_private_keys = {
+      platform = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA="
+      worker   = "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCA="
+    }
+  }
+
+  assert {
+    condition = (
+      issensitive(hcloud_server.platform.user_data) &&
+      strcontains(hcloud_server.platform.user_data, var.wireguard_node_private_keys["platform"]) &&
+      !strcontains(hcloud_server.platform.user_data, var.wireguard_node_private_keys["worker"]) &&
+      strcontains(hcloud_server.platform.user_data, "ListenAddress 10.20.0.3") &&
+      !issensitive(output.ansible_inventory)
+    )
+    error_message = "Bootstrap must scope private keys to their node, redact user data, and keep inventory public-key only."
+  }
+}
+
 run "option_b_default_is_closed" {
   command = plan
 

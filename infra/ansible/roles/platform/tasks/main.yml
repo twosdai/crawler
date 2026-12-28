@@ -91,14 +91,21 @@
 
 - name: Install platform service secrets
   ansible.builtin.copy:
-    dest: "{{ crawler_root }}/platform/.env"
+    dest: "{{ crawler_root }}/platform/{{ item.name }}"
+    owner: "{{ item.owner }}"
     mode: '0600'
-    content: |
-      POSTGRES_PASSWORD={{ crawler_postgres_password }}
-      GRAFANA_PASSWORD={{ crawler_grafana_password }}
+    content: "{{ item.value }}"
+  loop:
+    - {name: postgres-password, owner: '70', value: "{{ crawler_postgres_password }}"}
+    - {name: grafana-password, owner: '472', value: "{{ crawler_grafana_password }}"}
   register: platform_secrets
   no_log: true
   diff: false
+
+- name: Remove the obsolete platform secrets environment file
+  ansible.builtin.file:
+    dest: "{{ crawler_root }}/platform/.env"
+    state: absent
 
 - name: Install Redis configuration
   ansible.builtin.copy:

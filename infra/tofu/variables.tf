@@ -35,6 +35,18 @@ variable "wireguard_admin_peer" {
   default = null
 }
 
+variable "wireguard_node_private_keys" {
+  description = "Optional fleet-managed bootstrap keys. Cloud-init and remote state must remain private."
+  type        = map(string)
+  sensitive   = true
+  default     = {}
+
+  validation {
+    condition     = alltrue([for key in values(var.wireguard_node_private_keys) : can(regex("^[A-Za-z0-9+/]{43}=$", key))])
+    error_message = "Node WireGuard keys must be base64-encoded 32-byte keys."
+  }
+}
+
 variable "enable_sensor_ingress" {
   description = "Open designated honeypot listeners after private verification."
   type        = bool

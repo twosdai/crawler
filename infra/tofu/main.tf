@@ -29,6 +29,7 @@ locals {
       admin_cidrs = var.admin_wireguard_cidrs
       wg_ip       = host.wg_ip
       admin_peer  = var.wireguard_admin_peer
+      node_key    = lookup(var.wireguard_node_private_keys, name, "")
       apt_mirror  = contains(keys(var.sensors), name) ? var.sensor_apt_mirror : ""
     })
   }
