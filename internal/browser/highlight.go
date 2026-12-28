@@ -87,7 +87,15 @@ var goInitSuffix = regexp.MustCompile(`\.init(?:\.[0-9]+)?$`)
 
 func standardGoPackage(pkg string) bool {
 	first, _, _ := strings.Cut(pkg, "/")
-	return first != "" && first != "main" && !strings.Contains(first, ".")
+	switch first {
+	case "archive", "bufio", "bytes", "cmp", "compress", "container", "context", "crypto", "database", "debug",
+		"embed", "encoding", "errors", "expvar", "flag", "fmt", "go", "hash", "html", "image", "index", "internal",
+		"io", "iter", "log", "maps", "math", "mime", "net", "os", "path", "plugin", "reflect", "regexp", "runtime",
+		"slices", "sort", "strconv", "strings", "structs", "sync", "syscall", "testing", "text", "time", "unicode",
+		"unique", "unsafe", "vendor", "weak", "C":
+		return true
+	}
+	return hasPrefix(first, "type:", "go:")
 }
 
 func highlightFunction(f storage.Function, index map[string]int, fileType string) functionHighlights {

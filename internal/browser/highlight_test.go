@@ -32,6 +32,8 @@ func TestFunctionHighlightCallsAndEntry(t *testing.T) {
 		{Name: "fmt.init"},
 		{Name: "example.org/agent.init"},
 		{Name: "example.org/agent.init.2", StandardLibrary: true},
+		{Name: "miner/pool.init.0", StandardLibrary: false},
+		{Name: "miner/pool.init"},
 	}
 	index := functionIndex(functions)
 	for _, tc := range []struct {
@@ -39,13 +41,14 @@ func TestFunctionHighlightCallsAndEntry(t *testing.T) {
 		entry    bool
 		external []string
 	}{
-		{0, true, []string{"socket", "outside"}}, {1, false, nil}, {2, false, nil}, {3, false, nil},
+		{0, true, []string{"socket", "outside"}}, {1, false, nil}, {2, false, nil}, {3, true, nil},
 		{4, true, nil}, {5, false, []string{"syscall"}}, {6, false, nil},
 		{7, true, nil}, {8, false, nil},
 		{9, false, []string{"outside", "syscall"}}, {10, false, []string{"syscall", "outside"}}, {11, false, []string{"outside"}},
 		{12, true, nil}, {13, true, nil}, {14, false, nil}, {15, false, nil}, {16, false, nil},
 		{17, false, nil}, {18, false, nil}, {19, false, nil}, {20, true, nil},
 		{21, true, nil}, {22, false, nil}, {23, true, nil}, {24, false, nil},
+		{25, true, nil}, {26, true, nil},
 	} {
 		f := functions[tc.row]
 		h := highlightFunction(f, index, "elf")
